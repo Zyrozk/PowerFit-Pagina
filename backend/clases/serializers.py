@@ -1,4 +1,3 @@
-
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
@@ -71,6 +70,14 @@ class ClaseSerializer(serializers.ModelSerializer):
 
         return value
 
+    def validate_cupos(self, value):
+        if value < 1:
+            raise serializers.ValidationError(
+                "Debe haber al menos un cupo."
+            )
+
+        return value
+
     def validate(self, attrs):
         instancia = self.instance
 
@@ -113,6 +120,12 @@ class ClaseSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({
                 "coach": "Debe seleccionar un usuario COACH."
             })
+
+        if coach and not coach.is_active:
+            if instancia is None or activa or "coach" in attrs:
+                raise serializers.ValidationError({
+                    "coach": "El coach seleccionado está desactivado. Debe seleccionar un coach activo."
+                })
 
         tipo = TipoClase.objects.filter(
             codigo=tipo_codigo

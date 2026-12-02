@@ -26,6 +26,9 @@ from .views_disponibilidad_facial import (
     PersonalAsistenciaFacial,
     puede_administrar_clase,
 )
+from .servicios_reasistencia import (
+    puede_registrar_asistencia_facial,
+)
 
 
 DURACION_DESAFIO_SEGUNDOS = 60
@@ -182,7 +185,7 @@ class CrearDesafioFacialView(APIView):
                 status.HTTP_404_NOT_FOUND
             )
 
-        if reserva.asistencia != Reserva.Asistencia.PENDIENTE:
+        if not puede_registrar_asistencia_facial(reserva):
 
             return self.error(
                 "ASISTENCIA_RESUELTA",

@@ -1,7 +1,17 @@
+from decimal import Decimal
+
 from rest_framework import serializers
-from .models import Usuario, RegistroFacial, RegistroIMC, FichaSalud
 from django.contrib.auth.password_validation import validate_password
 from clases.models import TipoClase
+
+from .models import Usuario, RegistroFacial, RegistroIMC, FichaSalud
+
+from .validadores import (
+    ValidacionesUsuarioMixin,
+    validar_telefono,
+    validar_nombre,
+    validar_correo,
+)
 
 
 class UsuarioSerializer(serializers.ModelSerializer):
@@ -20,8 +30,10 @@ class UsuarioSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-
-class MiPerfilSerializer(serializers.ModelSerializer):
+class MiPerfilSerializer(
+    ValidacionesUsuarioMixin,
+    serializers.ModelSerializer
+):
     foto_perfil = serializers.ImageField(
         required=False,
         allow_null=True
@@ -29,6 +41,7 @@ class MiPerfilSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Usuario
+
         fields = [
             "id",
             "username",
@@ -50,17 +63,19 @@ class MiPerfilSerializer(serializers.ModelSerializer):
             "reconocimiento_facial_habilitado",
         ]
 
+        extra_kwargs = {
+            "email": {
+                "allow_blank": False,
+            },
+            "telefono": {
+                "allow_blank": False,
+                "allow_null": False,
+                "trim_whitespace": False,
+            },
+        }
+
     def validate_email(self, value):
-        email = value.strip().lower()
-
-        if Usuario.objects.filter(
-            email__iexact=email
-        ).exclude(pk=self.instance.pk).exists():
-            raise serializers.ValidationError(
-                "Este correo ya está registrado."
-            )
-
-        return email
+        return validar_correo(value, self.instance)
 
     def validate_foto_perfil(self, value):
         if value is None:
@@ -101,8 +116,10 @@ class MiPerfilSerializer(serializers.ModelSerializer):
         return value
 
 
-
-class RegistroSocioSerializer(serializers.ModelSerializer):
+class RegistroSocioSerializer(
+    ValidacionesUsuarioMixin,
+    serializers.ModelSerializer
+):
     password = serializers.CharField(
         write_only=True,
         validators=[validate_password]
@@ -110,13 +127,36 @@ class RegistroSocioSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Usuario
+
         fields = [
             "username",
             "first_name",
             "last_name",
             "email",
+            "telefono",
             "password",
         ]
+
+        extra_kwargs = {
+            "first_name": {
+                "required": True,
+                "allow_blank": False,
+            },
+            "last_name": {
+                "required": True,
+                "allow_blank": False,
+            },
+            "email": {
+                "required": True,
+                "allow_blank": False,
+            },
+            "telefono": {
+                "required": True,
+                "allow_blank": False,
+                "allow_null": False,
+                "trim_whitespace": False,
+            },
+        }
 
     def create(self, validated_data):
         return Usuario.objects.create_user(
@@ -125,9 +165,11 @@ class RegistroSocioSerializer(serializers.ModelSerializer):
             reconocimiento_facial_habilitado=False
         )
 
+
 class RegistroFacialSerializer(serializers.ModelSerializer):
     class Meta:
         model = RegistroFacial
+
         fields = [
             "id",
             "socio",
@@ -137,11 +179,14 @@ class RegistroFacialSerializer(serializers.ModelSerializer):
             "fecha_registro",
             "fecha_actualizacion",
         ]
+
         read_only_fields = fields
 
 
-
-class GestionCoachSerializer(serializers.ModelSerializer):
+class GestionCoachSerializer(
+    ValidacionesUsuarioMixin,
+    serializers.ModelSerializer
+):
     password = serializers.CharField(
         write_only=True,
         required=False,
@@ -150,6 +195,7 @@ class GestionCoachSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Usuario
+
         fields = [
             "id",
             "username",
@@ -161,7 +207,29 @@ class GestionCoachSerializer(serializers.ModelSerializer):
             "password",
             "is_active",
         ]
+
         read_only_fields = ["id"]
+
+        extra_kwargs = {
+            "first_name": {
+                "required": True,
+                "allow_blank": False,
+            },
+            "last_name": {
+                "required": True,
+                "allow_blank": False,
+            },
+            "email": {
+                "required": True,
+                "allow_blank": False,
+            },
+            "telefono": {
+                "required": True,
+                "allow_blank": False,
+                "allow_null": False,
+                "trim_whitespace": False,
+            },
+        }
 
     def validate_especialidades(self, value):
         if not isinstance(value, list):
@@ -229,11 +297,14 @@ class GestionCoachSerializer(serializers.ModelSerializer):
             instance.set_password(password)
 
         instance.save()
+
         return instance
 
 
-
-class GestionSocioSerializer(serializers.ModelSerializer):
+class GestionSocioSerializer(
+    ValidacionesUsuarioMixin,
+    serializers.ModelSerializer
+):
     password = serializers.CharField(
         write_only=True,
         required=False,
@@ -242,6 +313,7 @@ class GestionSocioSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Usuario
+
         fields = [
             "id",
             "username",
@@ -252,13 +324,36 @@ class GestionSocioSerializer(serializers.ModelSerializer):
             "password",
             "is_active",
         ]
+
         read_only_fields = ["id"]
+
+        extra_kwargs = {
+            "first_name": {
+                "required": True,
+                "allow_blank": False,
+            },
+            "last_name": {
+                "required": True,
+                "allow_blank": False,
+            },
+            "email": {
+                "required": True,
+                "allow_blank": False,
+            },
+            "telefono": {
+                "required": True,
+                "allow_blank": False,
+                "allow_null": False,
+                "trim_whitespace": False,
+            },
+        }
 
     def validate(self, attrs):
         if self.instance is None and not attrs.get("password"):
             raise serializers.ValidationError({
                 "password": "La contraseña es obligatoria."
             })
+
         return attrs
 
     def create(self, validated_data):
@@ -283,12 +378,14 @@ class GestionSocioSerializer(serializers.ModelSerializer):
             instance.set_password(password)
 
         instance.save()
+
         return instance
 
 
 class RegistroIMCSerializer(serializers.ModelSerializer):
     class Meta:
         model = RegistroIMC
+
         fields = [
             "id",
             "peso",
@@ -297,6 +394,7 @@ class RegistroIMCSerializer(serializers.ModelSerializer):
             "clasificacion",
             "fecha_registro"
         ]
+
         read_only_fields = [
             "id",
             "imc",
@@ -309,6 +407,7 @@ class RegistroIMCSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 "El peso debe ser mayor a 0 y no superar 500 kg."
             )
+
         return value
 
     def validate_altura(self, value):
@@ -316,7 +415,54 @@ class RegistroIMCSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 "La altura debe estar entre 50 y 250 cm."
             )
+
         return value
+
+    def validate(self, attrs):
+        peso = attrs.get(
+            "peso",
+            getattr(self.instance, "peso", None)
+        )
+
+        altura = attrs.get(
+            "altura",
+            getattr(self.instance, "altura", None)
+        )
+
+        if peso is None or altura is None:
+            raise serializers.ValidationError(
+                "Debes ingresar el peso y la altura."
+            )
+
+        peso = Decimal(str(peso))
+        altura_m = Decimal(str(altura)) / Decimal("100")
+
+        imc = round(
+            peso / (altura_m * altura_m),
+            2
+        )
+
+        campo_imc = RegistroIMC._meta.get_field("imc")
+
+        maximo_imc = (
+            Decimal("10") ** (
+                campo_imc.max_digits
+                - campo_imc.decimal_places
+            )
+        ) - (
+            Decimal("10") ** (-campo_imc.decimal_places)
+        )
+
+        if imc > maximo_imc:
+            raise serializers.ValidationError({
+                "peso": (
+                    "La combinación de peso y altura genera "
+                    "un IMC fuera del rango admitido. "
+                    "Verifica los datos ingresados."
+                )
+            })
+
+        return attrs
 
     def create(self, validated_data):
         peso = validated_data["peso"]
@@ -344,6 +490,7 @@ class RegistroIMCSerializer(serializers.ModelSerializer):
 class FichaSaludSerializer(serializers.ModelSerializer):
     class Meta:
         model = FichaSalud
+
         fields = [
             "id",
             "tiene_limitacion",
@@ -363,6 +510,20 @@ class FichaSaludSerializer(serializers.ModelSerializer):
             "fecha_actualizacion"
         ]
 
+        extra_kwargs = {
+            "telefono_emergencia": {
+                "allow_blank": False,
+                "allow_null": False,
+                "trim_whitespace": False,
+            },
+        }
+
+    def validate_telefono_emergencia(self, value):
+        return validar_telefono(value)
+
+    def validate_nombre_emergencia(self, value):
+        return validar_nombre(value)
+
     def validate(self, attrs):
         tiene_limitacion = attrs.get(
             "tiene_limitacion",
@@ -376,12 +537,16 @@ class FichaSaludSerializer(serializers.ModelSerializer):
 
         if tiene_limitacion is None:
             raise serializers.ValidationError({
-                "tiene_limitacion": "Debes indicar si tienes alguna limitación."
+                "tiene_limitacion": (
+                    "Debes indicar si tienes alguna limitación."
+                )
             })
 
         if tiene_limitacion and not descripcion.strip():
             raise serializers.ValidationError({
-                "descripcion_limitacion": "Debes describir la lesión o limitación."
+                "descripcion_limitacion": (
+                    "Debes describir la lesión o limitación."
+                )
             })
 
         if not tiene_limitacion:
@@ -402,7 +567,22 @@ class FichaSaludSerializer(serializers.ModelSerializer):
                     campo: "Este campo es obligatorio."
                 })
 
-            attrs[campo] = valor.strip()
+            try:
+                if campo == "telefono_emergencia":
+                    valor = validar_telefono(valor)
+
+                elif campo == "nombre_emergencia":
+                    valor = validar_nombre(valor)
+
+                else:
+                    valor = valor.strip()
+
+            except serializers.ValidationError as error:
+                raise serializers.ValidationError({
+                    campo: error.detail
+                })
+
+            attrs[campo] = valor
 
         aceptada = attrs.get(
             "declaracion_aceptada",
@@ -411,7 +591,9 @@ class FichaSaludSerializer(serializers.ModelSerializer):
 
         if not aceptada:
             raise serializers.ValidationError({
-                "declaracion_aceptada": "Debes aceptar la declaración."
+                "declaracion_aceptada": (
+                    "Debes aceptar la declaración."
+                )
             })
 
         return attrs

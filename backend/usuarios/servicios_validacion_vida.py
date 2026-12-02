@@ -1,4 +1,3 @@
-
 import face_recognition
 import numpy as np
 
@@ -21,7 +20,6 @@ from .servicios_secuencia_facial import (
 
 
 TAMANO_MAXIMO_FOTOGRAMA = 1024 * 1024
-
 TAMANO_MAXIMO_SECUENCIA = 15 * 1024 * 1024
 
 
@@ -33,26 +31,19 @@ def validar_archivos_fotogramas(archivos):
 
     for archivo in archivos:
 
-        tamano = getattr(
-            archivo,
-            "size",
-            None
-        )
+        tamano = getattr(archivo, "size", None)
 
         if tamano is None:
-
             raise ValueError(
                 "El archivo facial no es válido."
             )
 
         if tamano <= 0:
-
             raise ValueError(
                 "Uno de los fotogramas está vacío."
             )
 
         if tamano > TAMANO_MAXIMO_FOTOGRAMA:
-
             raise ValueError(
                 "Cada fotograma debe pesar "
                 "como máximo 1 MB."
@@ -61,7 +52,6 @@ def validar_archivos_fotogramas(archivos):
         tamano_total += tamano
 
         if tamano_total > TAMANO_MAXIMO_SECUENCIA:
-
             raise ValueError(
                 "La secuencia facial supera "
                 "el tamaño máximo permitido."
@@ -81,13 +71,11 @@ def analizar_fotograma_con_identidad(
     )
 
     if len(rostros) == 0:
-
         raise ValueError(
             "No se detectó ningún rostro."
         )
 
     if len(rostros) > 1:
-
         raise ValueError(
             "Debe aparecer solamente un rostro."
         )
@@ -100,7 +88,6 @@ def analizar_fotograma_con_identidad(
     )
 
     if len(vectores) != 1:
-
         raise ValueError(
             "No fue posible verificar el rostro."
         )
@@ -115,7 +102,6 @@ def analizar_fotograma_con_identidad(
     )
 
     if not comparacion["coincidencia"]:
-
         return {
             "coincidencia": False,
         }
@@ -127,7 +113,6 @@ def analizar_fotograma_con_identidad(
     )
 
     if len(puntos_faciales) != 1:
-
         raise ValueError(
             "No fue posible analizar "
             "los movimientos faciales."
@@ -160,19 +145,47 @@ def validar_prueba_vida_con_identidad(
 
     resultados = []
 
-    for archivo in archivos:
+    print(
+        f"Dirección requerida: {direccion}",
+        flush=True
+    )
 
-        imagen = procesar_imagen_facial(
-            archivo
+    for indice, archivo in enumerate(archivos, start=1):
+
+        print(
+            f"Analizando fotograma {indice}/{len(archivos)}",
+            flush=True
         )
 
-        resultado = analizar_fotograma_con_identidad(
-            imagen,
-            vector_registrado
+        try:
+            imagen = procesar_imagen_facial(archivo)
+
+            print(
+                f"Resolución: {imagen.shape[1]}x{imagen.shape[0]}",
+                flush=True
+            )
+
+            resultado = analizar_fotograma_con_identidad(
+                imagen,
+                vector_registrado
+            )
+
+        except ValueError as error:
+            print(
+                f"ERROR EN FOTOGRAMA {indice}: {error}",
+                flush=True
+            )
+            raise
+
+        print(
+            f"Fotograma {indice}: "
+            f"Coincidencia={resultado['coincidencia']}, "
+            f"Ojos={resultado.get('estado_ojos')}, "
+            f"Cabeza={resultado.get('estado_cabeza')}",
+            flush=True
         )
 
         if not resultado["coincidencia"]:
-
             return {
                 "superada": False,
                 "identidad_verificada": False,
@@ -193,8 +206,14 @@ def validar_prueba_vida_con_identidad(
         direccion
     )
 
-    if not secuencia["superada"]:
+    print(
+        f"Pasos completados: "
+        f"{secuencia['pasos_completados']}/"
+        f"{secuencia['pasos_requeridos']}",
+        flush=True
+    )
 
+    if not secuencia["superada"]:
         return {
             "superada": False,
             "identidad_verificada": True,

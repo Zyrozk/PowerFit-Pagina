@@ -9,6 +9,9 @@ from usuarios.models import RegistroFacial
 from usuarios.servicios_faciales import validar_consentimiento_facial
 
 from .models import Reserva, SesionAsistenciaFacial
+from .servicios_reasistencia import (
+    puede_registrar_asistencia_facial,
+)
 
 
 class SoloSocioAsistenciaFacial(permissions.BasePermission):
@@ -163,7 +166,7 @@ class DisponibilidadAsistenciaFacialView(APIView):
         reservas_pendientes = [
             reserva
             for reserva in reservas
-            if reserva.asistencia == Reserva.Asistencia.PENDIENTE
+            if puede_registrar_asistencia_facial(reserva)
         ]
 
         if not reservas_pendientes:

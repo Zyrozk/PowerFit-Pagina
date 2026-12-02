@@ -19,8 +19,10 @@ from .models import (
     Reserva,
     SesionQRAsistencia,
     generar_token_qr,
+    DesafioPruebaVida,
 )
 from .serializers import ReservaSerializer
+
 
 
 def verificar_administrador_clase(usuario, clase):
@@ -364,6 +366,17 @@ class CambioExcepcionalAsistenciaView(APIView):
                 'registrado_por',
                 'clase_devuelta',
             ])
+
+            DesafioPruebaVida.objects.filter(
+                reserva=reserva,
+                estado__in=[
+                    DesafioPruebaVida.Estado.PENDIENTE,
+                    DesafioPruebaVida.Estado.VALIDANDO,
+                ]
+            ).update(
+                estado=DesafioPruebaVida.Estado.CANCELADO,
+                fecha_resolucion=timezone.now()
+            )
 
             cambio = CambioExcepcionalAsistencia.objects.create(
                 reserva=reserva,

@@ -32,6 +32,11 @@ from .views_disponibilidad_facial import (
     PersonalAsistenciaFacial,
     puede_administrar_clase,
 )
+from .models import Membresia, CambioExcepcionalAsistencia
+
+from .servicios_reasistencia import (
+    puede_registrar_asistencia_facial,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -249,7 +254,7 @@ def validar_contexto(contexto):
             "La reserva seleccionada ya no es válida."
         )
 
-    if reserva.asistencia != Reserva.Asistencia.PENDIENTE:
+    if not puede_registrar_asistencia_facial(reserva):
 
         return (
             "ASISTENCIA_RESUELTA",
@@ -484,10 +489,26 @@ class ValidarPruebaVidaView(APIView):
                 flush=True
             )
 
+            mensajes_fotogramas = {
+                "No se detectó ningún rostro.": (
+                    "No se detectó el rostro durante la captura. "
+                    "Mantén tu rostro dentro del encuadre, "
+                    "con buena iluminación y evita girar "
+                    "completamente de perfil."
+                ),
+                "Debe aparecer solamente un rostro.": (
+                    "Debe aparecer solamente una persona "
+                    "frente a la cámara."
+                ),
+            }
+
             error_procesamiento = (
                 "FOTOGRAMAS_NO_VALIDOS",
-                "No fue posible validar los fotogramas. "
-                "Intenta nuevamente.",
+                mensajes_fotogramas.get(
+                    str(e),
+                    "No fue posible validar los fotogramas. "
+                    "Intenta nuevamente."
+                ),
                 status.HTTP_400_BAD_REQUEST
             )
 
@@ -602,13 +623,51 @@ class ValidarPruebaVidaView(APIView):
             responsable = contexto["responsable"]
             socio = contexto["socio"]
 
-            reserva.asistencia = (
-                Reserva.Asistencia.ASISTIO
-            )
+            asistencia_anterior = reserva.asistencia
 
-            reserva.fecha_registro_asistencia = (
-                timezone.now()
-            )
+            clases_antes = None
+            clases_despues = None
+
+            if reserva.membresia_id:
+
+                membresia = (
+                    Membresia.objects
+                    .select_for_update()
+                    .get(pk=reserva.membresia_id)
+                )
+
+                clases_antes = membresia.clases_restantes
+
+                if reserva.clase_devuelta:
+
+                    if membresia.clases_restantes < 1:
+
+                        resolver_desafio(
+                            desafio,
+                            DesafioPruebaVida.Estado.CANCELADO
+                        )
+
+                        return self.error(
+                            "SIN_CLASES_DISPONIBLES",
+                            "No se puede registrar la asistencia "
+                            "porque la membresía no tiene "
+                            "clases disponibles.",
+                            status.HTTP_409_CONFLICT
+                        )
+
+                    membresia.clases_restantes -= 1
+
+                    membresia.save(
+                        update_fields=["clases_restantes"]
+                    )
+
+                    reserva.clase_devuelta = False
+
+                clases_despues = membresia.clases_restantes
+
+            reserva.asistencia = Reserva.Asistencia.ASISTIO
+
+            reserva.fecha_registro_asistencia = timezone.now()
 
             reserva.registrado_por = responsable
 
@@ -617,8 +676,25 @@ class ValidarPruebaVidaView(APIView):
                     "asistencia",
                     "fecha_registro_asistencia",
                     "registrado_por",
+                    "clase_devuelta",
                 ]
             )
+
+            if asistencia_anterior == Reserva.Asistencia.NO_ASISTIO:
+
+                CambioExcepcionalAsistencia.objects.create(
+                    reserva=reserva,
+                    asistencia_anterior=asistencia_anterior,
+                    asistencia_nueva=Reserva.Asistencia.ASISTIO,
+                    motivo=(
+                        "Asistencia registrada nuevamente "
+                        "mediante reconocimiento facial "
+                        "y prueba de vida exitosa."
+                    ),
+                    realizado_por=responsable,
+                    clases_restantes_antes=clases_antes,
+                    clases_restantes_despues=clases_despues,
+                )
 
             resolver_desafio(
                 desafio,
