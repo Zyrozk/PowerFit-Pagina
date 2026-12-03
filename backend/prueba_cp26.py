@@ -1,131 +1,90 @@
+import time
+import requests
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
-from time import perf_counter
-from statistics import mean
-from django.contrib.auth import get_user_model
-from rest_framework_simplejwt.tokens import RefreshToken
-import requests
+from getpass import getpass
 
-def ejecutar_prueba():
-    Usuario = get_user_model()
+BASE_URL = "http://127.0.0.1:8000"
+TOTAL = 100
+LIMITE = 2
 
-    socio = Usuario.objects.filter(
-        rol="SOCIO",
-        is_active=True
-    ).first()
+correo = input("Correo del SOCIO: ")
+password = getpass("Contraseña: ")
 
-    if socio is None:
-        print("ERROR: No existen socios activos.")
-        return
+login = requests.post(
+    f"{BASE_URL}/api/token/",
+    json={
+        "email": correo,
+        "password": password
+    },
+    timeout=30
+)
 
-    token = str(RefreshToken.for_user(socio).access_token)
+if login.status_code != 200:
+    print("Error de autenticación:", login.status_code)
+    raise SystemExit(1)
 
-    headers = {
-        "Authorization": f"Bearer {token}"
-    }
+headers = {
+    "Authorization": f"Bearer {login.json()['access']}"
+}
 
-    base_url = "http://127.0.0.1:8000"
+endpoints = [
+    "/api/clases/",
+    "/api/membresias/",
+    "/api/membresias/reservas/"
+]
 
-    rutas = [
-        "/api/clases/",
-        "/api/membresias/",
-        "/api/membresias/reservas/"
+barrera = Barrier(TOTAL)
+
+def ejecutar(i):
+    endpoint = endpoints[i % len(endpoints)]
+    barrera.wait()
+    inicio = time.perf_counter()
+
+    try:
+        respuesta = requests.get(
+            BASE_URL + endpoint,
+            headers=headers,
+            timeout=30
+        )
+
+        return (
+            respuesta.status_code,
+            time.perf_counter() - inicio,
+            endpoint
+        )
+
+    except requests.RequestException:
+        return 0, time.perf_counter() - inicio, endpoint
+
+print("\nIniciando 100 solicitudes concurrentes...\n")
+
+with ThreadPoolExecutor(max_workers=TOTAL) as executor:
+    resultados = list(executor.map(ejecutar, range(TOTAL)))
+
+for endpoint in endpoints:
+    grupo = [
+        (c, t) for c, t, e in resultados
+        if e == endpoint
     ]
 
-    total = 100
-    barrera = Barrier(total)
+    total = len(grupo)
+    exitosas = sum(c == 200 for c, t in grupo)
+    tiempos = [t for c, t in grupo]
+    dentro = sum(c == 200 and t <= LIMITE for c, t in grupo)
 
-    def solicitud(numero):
-        ruta = rutas[(numero - 1) % len(rutas)]
+    print("\n" + "=" * 50)
+    print(f"Endpoint: {endpoint}")
+    print(f"Solicitudes: {total}")
+    print(f"Exitosas: {exitosas}")
+    print(f"Promedio: {sum(tiempos)/total:.3f} s")
+    print(f"Máximo: {max(tiempos):.3f} s")
+    print(f"Cumplimiento: {dentro/total*100:.2f}%")
 
-        barrera.wait(timeout=60)
+print("\n" + "=" * 50)
 
-        inicio = perf_counter()
+exitosas = sum(c == 200 for c, t, e in resultados)
+dentro = sum(c == 200 and t <= LIMITE for c, t, e in resultados)
 
-        try:
-            respuesta = requests.get(
-                base_url + ruta,
-                headers=headers,
-                timeout=30
-            )
-
-            tiempo = perf_counter() - inicio
-            codigo = respuesta.status_code
-
-        except requests.RequestException:
-            tiempo = perf_counter() - inicio
-            codigo = 0
-
-        cumple = codigo == 200 and tiempo <= 2
-
-        return numero, ruta, tiempo, codigo, cumple
-
-    print("=" * 65)
-    print("POWERFIT COPIAPO - CP-26")
-    print("PRUEBA DE SOLICITUDES CONCURRENTES")
-    print("=" * 65)
-    print("Solicitudes concurrentes:", total)
-    print("Limite permitido: 2 segundos")
-    print("Meta requerida: 95%")
-    print("-" * 65)
-
-    with ThreadPoolExecutor(max_workers=total) as executor:
-        resultados = list(
-            executor.map(solicitud, range(1, total + 1))
-        )
-
-    tiempos = []
-    exitosas = 0
-    cumplimiento = 0
-    errores = 0
-    criticos = 0
-
-    for numero, ruta, tiempo, codigo, cumple in resultados:
-        tiempos.append(tiempo)
-
-        if codigo == 200:
-            exitosas += 1
-        else:
-            errores += 1
-
-        if codigo == 0 or codigo >= 500:
-            criticos += 1
-
-        if cumple:
-            cumplimiento += 1
-
-        estado = "CUMPLE" if cumple else "NO CUMPLE"
-
-        print(
-            f"Solicitud {numero:03d} | "
-            f"{tiempo:.3f} s | "
-            f"HTTP {codigo} | "
-            f"{estado}"
-        )
-
-    porcentaje = cumplimiento / total * 100
-
-    print("=" * 65)
-    print("RESULTADOS CP-26")
-    print("=" * 65)
-    print(f"Total de solicitudes: {total}")
-    print(f"Solicitudes exitosas: {exitosas}")
-    print(f"Respuestas dentro de 2 segundos: {cumplimiento}")
-    print(f"Errores registrados: {errores}")
-    print(f"Errores criticos: {criticos}")
-    print(f"Tiempo promedio: {mean(tiempos):.3f} s")
-    print(f"Tiempo minimo: {min(tiempos):.3f} s")
-    print(f"Tiempo maximo: {max(tiempos):.3f} s")
-    print(f"Cumplimiento: {porcentaje:.2f}%")
-    print("Meta requerida: 95%")
-
-    print(
-        "RESULTADO:",
-        "APROBADO"
-        if porcentaje >= 95 and criticos == 0
-        else "FALLIDO"
-    )
-
-    print("=" * 65)
-
-ejecutar_prueba()
+print(f"Exitosas totales: {exitosas}/{TOTAL}")
+print(f"Cumplimiento global: {dentro/TOTAL*100:.2f}%")

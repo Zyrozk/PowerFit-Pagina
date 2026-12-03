@@ -1,201 +1,123 @@
+import time
+import requests
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
-from time import perf_counter, sleep
-from statistics import mean
-from django.contrib.auth import get_user_model
-from rest_framework_simplejwt.tokens import RefreshToken
-import requests
+from getpass import getpass
+from collections import Counter
 
-def ejecutar_prueba():
-    Usuario = get_user_model()
+BASE_URL = "http://127.0.0.1:8000"
+NIVELES = [25, 50, 100, 150, 200]
+LIMITE = 2
 
-    socio = Usuario.objects.filter(
-        rol="SOCIO",
-        is_active=True
-    ).first()
+correo = input("Correo del SOCIO: ")
+password = getpass("Contraseña: ")
 
-    if socio is None:
-        print("ERROR: No existen socios activos.")
-        return
+login = requests.post(
+    f"{BASE_URL}/api/token/",
+    json={"email": correo, "password": password},
+    timeout=30
+)
 
-    token = str(RefreshToken.for_user(socio).access_token)
+if login.status_code != 200:
+    print("Error de autenticación")
+    raise SystemExit(1)
 
-    headers = {
-        "Authorization": f"Bearer {token}"
-    }
+headers = {
+    "Authorization": f"Bearer {login.json()['access']}"
+}
 
-    base_url = "http://127.0.0.1:8000"
+endpoints = [
+    "/api/clases/",
+    "/api/membresias/",
+    "/api/membresias/reservas/"
+]
 
-    rutas = [
-        "/api/clases/",
-        "/api/membresias/",
-        "/api/membresias/reservas/"
-    ]
+print("\n" + "=" * 50)
+print("CP27 - PRUEBA DE ESTRES")
+print("=" * 50)
 
-    niveles = [25, 50, 100, 150, 200]
-    resumen = []
+for total in NIVELES:
+    barrera = Barrier(total)
 
-    print("=" * 65)
-    print("POWERFIT COPIAPO - CP-27")
-    print("PRUEBA DE ESTRES PROGRESIVO")
-    print("=" * 65)
+    def ejecutar(i):
+        endpoint = endpoints[i % len(endpoints)]
+        barrera.wait()
+        inicio = time.perf_counter()
 
-    for total in niveles:
-        barrera = Barrier(total)
-
-        def solicitud(numero):
-            ruta = rutas[(numero - 1) % len(rutas)]
-
-            barrera.wait(timeout=60)
-            inicio = perf_counter()
-
-            try:
-                respuesta = requests.get(
-                    base_url + ruta,
-                    headers=headers,
-                    timeout=30
-                )
-
-                codigo = respuesta.status_code
-
-            except requests.RequestException:
-                codigo = 0
-
-            tiempo = perf_counter() - inicio
-
-            return tiempo, codigo
-
-        print()
-        print("-" * 65)
-        print(f"NIVEL DE CARGA: {total} SOLICITUDES")
-        print("-" * 65)
-
-        with ThreadPoolExecutor(max_workers=total) as executor:
-            resultados = list(
-                executor.map(
-                    solicitud,
-                    range(1, total + 1)
-                )
+        try:
+            respuesta = requests.get(
+                BASE_URL + endpoint,
+                headers=headers,
+                timeout=30
             )
 
-        tiempos = [r[0] for r in resultados]
-
-        exitosas = sum(
-            1 for t, c in resultados if c == 200
-        )
-
-        errores = total - exitosas
-
-        criticos = sum(
-            1 for t, c in resultados
-            if c == 0 or c >= 500
-        )
-
-        cumplimiento = sum(
-            1 for t, c in resultados
-            if c == 200 and t <= 2
-        )
-
-        porcentaje = cumplimiento / total * 100
-        tasa_exito = exitosas / total * 100
-
-        promedio = mean(tiempos)
-        maximo = max(tiempos)
-
-        print(f"Solicitudes exitosas: {exitosas}/{total}")
-        print(f"Errores registrados: {errores}")
-        print(f"Errores criticos: {criticos}")
-        print(f"Tiempo promedio: {promedio:.3f} s")
-        print(f"Tiempo minimo: {min(tiempos):.3f} s")
-        print(f"Tiempo maximo: {maximo:.3f} s")
-        print(f"Tasa de exito: {tasa_exito:.2f}%")
-        print(f"Respuestas dentro de 2 s: {porcentaje:.2f}%")
-
-        resumen.append(
-            (
-                total,
-                exitosas,
-                errores,
-                criticos,
-                promedio,
-                maximo,
-                porcentaje
+            return (
+                respuesta.status_code,
+                time.perf_counter() - inicio
             )
+
+        except requests.RequestException:
+            return 0, time.perf_counter() - inicio
+
+    print(f"\nEjecutando nivel de {total} solicitudes...")
+
+    with ThreadPoolExecutor(max_workers=total) as executor:
+        resultados = list(
+            executor.map(ejecutar, range(total))
         )
 
-        if criticos > 0:
-            print("Carga detenida por errores criticos.")
-            break
-
-        sleep(5)
-
-    print()
-    print("=" * 80)
-    print("RESUMEN FINAL CP-27")
-    print("=" * 80)
-
-    print(
-        f"{'Carga':>6} | "
-        f"{'Exitos':>6} | "
-        f"{'Errores':>7} | "
-        f"{'Criticos':>8} | "
-        f"{'Promedio':>8} | "
-        f"{'Maximo':>8} | "
-        f"{'<=2s':>7}"
+    exitosas = sum(c == 200 for c, t in resultados)
+    fallidas = total - exitosas
+    tiempos = [t for c, t in resultados]
+    dentro = sum(
+        c == 200 and t <= LIMITE
+        for c, t in resultados
     )
 
-    print("-" * 80)
-
-    for total, exitosas, errores, criticos, promedio, maximo, porcentaje in resumen:
-        print(
-            f"{total:>6} | "
-            f"{exitosas:>6} | "
-            f"{errores:>7} | "
-            f"{criticos:>8} | "
-            f"{promedio:>7.3f}s | "
-            f"{maximo:>7.3f}s | "
-            f"{porcentaje:>6.2f}%"
-        )
-
-    niveles_estables = [
-        r[0] for r in resumen
-        if r[2] == 0
-    ]
-
-    niveles_objetivo = [
-        r[0] for r in resumen
-        if r[6] >= 95 and r[3] == 0
-    ]
-
-    print("-" * 80)
-
-    print(
-        "Mayor carga probada sin errores:",
-        max(niveles_estables, default=0)
+    errores = Counter(
+        c for c, t in resultados if c != 200
     )
 
-    print(
-        "Mayor carga probada que cumple meta de rendimiento:",
-        max(niveles_objetivo, default=0)
-    )
+    print("=" * 50)
+    print(f"Solicitudes totales: {total}")
+    print(f"Exitosas: {exitosas}")
+    print(f"Fallidas: {fallidas}")
+    print(f"Tasa de éxito: {exitosas / total * 100:.2f}%")
+    print(f"Tiempo promedio: {sum(tiempos) / total:.3f} s")
+    print(f"Tiempo mínimo: {min(tiempos):.3f} s")
+    print(f"Tiempo máximo: {max(tiempos):.3f} s")
+    print(f"Solicitudes <= 2 s: {dentro}")
+    print(f"Cumplimiento: {dentro / total * 100:.2f}%")
+    print(f"Errores registrados: {dict(errores)}")
+    print("=" * 50)
+
+    if fallidas > 0:
+        print("Se detectaron errores bajo carga.")
+        print("Se detiene el aumento de solicitudes.")
+        break
+
+    time.sleep(5)
+
+print("\nVERIFICACION DE RECUPERACION")
+
+for endpoint in endpoints:
+    inicio = time.perf_counter()
 
     try:
         respuesta = requests.get(
-            base_url + "/api/clases/",
+            BASE_URL + endpoint,
             headers=headers,
             timeout=30
         )
 
+        tiempo = time.perf_counter() - inicio
+
         print(
-            "Verificacion posterior a la carga:",
-            f"HTTP {respuesta.status_code}"
+            f"{endpoint}: HTTP "
+            f"{respuesta.status_code} - {tiempo:.3f} s"
         )
 
-    except requests.RequestException:
-        print("Verificacion posterior: ERROR")
+    except requests.RequestException as error:
+        print(f"{endpoint}: ERROR - {error}")
 
-    print("=" * 80)
-    print("PRUEBA DE ESTRES FINALIZADA")
-    print("=" * 80)
-
-ejecutar_prueba()
+print("\nFIN DE LA PRUEBA CP27")

@@ -35,7 +35,14 @@ def verificar_socio(user):
 
 def validar_resolucion_pago(pago, decision, datos, archivos):
     if decision == "RECHAZAR":
-        motivo = str(datos.get("motivo_rechazo", "")).strip()
+        motivo = datos.get("motivo_rechazo", "")
+
+        if not isinstance(motivo, str):
+            raise ValidationError({
+                "motivo_rechazo": "Debes ingresar un motivo válido."
+            })
+
+        motivo = motivo.strip()
 
         if not motivo:
             raise ValidationError({
@@ -108,6 +115,20 @@ def validar_resolucion_pago(pago, decision, datos, archivos):
 
     return boleta, ""
 
+def validar_identificador(valor, campo):
+    if (
+        isinstance(valor, bool)
+        or not isinstance(valor, (str, int))
+        or not str(valor).isascii()
+        or not str(valor).isdigit()
+        or len(str(valor)) > 19
+        or not 1 <= int(valor) <= 9223372036854775807
+    ):
+        raise ValidationError({
+            campo: "Debes indicar un identificador válido."
+        })
+
+    return int(valor)
 
 def validar_clase(clase):
     inicio = timezone.make_aware(
@@ -388,7 +409,7 @@ class ReservasView(generics.ListAPIView):
 
     def get_queryset(self):
         qs = Reserva.objects.select_related(
-            "clase", "socio", "membresia"
+            "clase", "clase__coach", "socio", "membresia"
         ).order_by("-fecha_creacion")
 
         if self.request.user.rol == "DUENA":
@@ -410,12 +431,10 @@ class ReservarClaseView(APIView):
     def post(self, request):
         verificar_socio(request.user)
 
-        try:
-            clase_id = int(request.data.get("clase_id"))
-        except (ValueError, TypeError):
-            raise ValidationError({
-                "clase_id": "Debes indicar una clase válida."
-            })
+        clase_id = validar_identificador(
+            request.data.get("clase_id"),
+            "clase_id"
+        )
 
         modalidad = request.data.get("modalidad")
 
@@ -499,14 +518,10 @@ class ReservarClaseView(APIView):
                     )
 
                 if modalidad == "MEMBRESIA":
-                    try:
-                        membresia_id = int(
-                            request.data.get("membresia_id")
-                        )
-                    except (ValueError, TypeError):
-                        raise ValidationError({
-                            "membresia_id": "Debes indicar tu membresía."
-                        })
+                    membresia_id = validar_identificador(
+                        request.data.get("membresia_id"),
+                        "membresia_id"
+                    )
 
                     try:
                         membresia = (
@@ -691,7 +706,7 @@ class RegistrarAsistenciaView(APIView):
             try:
                 reserva = (
                     Reserva.objects
-                    .select_for_update()
+                    .select_for_update(of=("self",))
                     .select_related("clase", "membresia")
                     .get(pk=pk)
                 )

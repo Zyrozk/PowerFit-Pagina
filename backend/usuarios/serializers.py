@@ -122,7 +122,8 @@ class RegistroSocioSerializer(
 ):
     password = serializers.CharField(
         write_only=True,
-        validators=[validate_password]
+        trim_whitespace=False,
+        max_length=128
     )
 
     class Meta:
@@ -158,6 +159,20 @@ class RegistroSocioSerializer(
             },
         }
 
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+
+        from .servicios_contrasena import validar_contrasena_registro
+
+        errores = validar_contrasena_registro(attrs)
+
+        if errores:
+            raise serializers.ValidationError({
+                "password": errores
+            })
+
+        return attrs
+
     def create(self, validated_data):
         return Usuario.objects.create_user(
             **validated_data,
@@ -190,6 +205,8 @@ class GestionCoachSerializer(
     password = serializers.CharField(
         write_only=True,
         required=False,
+        trim_whitespace=False,
+        max_length=128,
         validators=[validate_password]
     )
 
@@ -237,6 +254,11 @@ class GestionCoachSerializer(
                 "Las especialidades deben ser una lista."
             )
 
+        if not value:
+            raise serializers.ValidationError(
+                "Debes seleccionar al menos una especialidad."
+            )
+
         if any(
             not isinstance(codigo, str) or not codigo.strip()
             for codigo in value
@@ -271,6 +293,13 @@ class GestionCoachSerializer(
         return value
 
     def validate(self, attrs):
+        if self.instance is None and not attrs.get("especialidades"):
+            raise serializers.ValidationError({
+                "especialidades": (
+                    "Debes seleccionar al menos una especialidad."
+                )
+            })
+
         if self.instance is None and not attrs.get("password"):
             raise serializers.ValidationError({
                 "password": "La contraseña es obligatoria."
@@ -308,6 +337,8 @@ class GestionSocioSerializer(
     password = serializers.CharField(
         write_only=True,
         required=False,
+        trim_whitespace=False,
+        max_length=128,
         validators=[validate_password]
     )
 
@@ -403,17 +434,17 @@ class RegistroIMCSerializer(serializers.ModelSerializer):
         ]
 
     def validate_peso(self, value):
-        if value <= 0 or value > 500:
+        if not 20 <= value <= 350:
             raise serializers.ValidationError(
-                "El peso debe ser mayor a 0 y no superar 500 kg."
+                "El peso debe estar entre 20 y 350 kg."
             )
 
         return value
 
     def validate_altura(self, value):
-        if value < 50 or value > 250:
+        if not 80 <= value <= 250:
             raise serializers.ValidationError(
-                "La altura debe estar entre 50 y 250 cm."
+                "La altura debe estar entre 80 y 250 cm."
             )
 
         return value
@@ -576,6 +607,11 @@ class FichaSaludSerializer(serializers.ModelSerializer):
 
                 else:
                     valor = valor.strip()
+
+                    if not any(c.isalpha() for c in valor):
+                        raise serializers.ValidationError(
+                            "Debes ingresar una relación válida."
+                        )
 
             except serializers.ValidationError as error:
                 raise serializers.ValidationError({

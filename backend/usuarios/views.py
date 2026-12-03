@@ -679,7 +679,7 @@ class EnrolamientoFacialView(APIView):
                 ),
                 "enrolamiento_disponible": False,
             },
-            status=status.HTTP_201_CREATED
+            status=status.HTTP_201_CREATEDa
         )
 
 
@@ -693,6 +693,25 @@ class CambiarContrasenaView(APIView):
         nueva = request.data.get("contrasena_nueva", "")
         confirmacion = request.data.get("confirmacion", "")
 
+        if not all(
+            isinstance(valor, str)
+            for valor in (actual, nueva, confirmacion)
+        ):
+            return Response(
+                {
+                    "detail": "Los campos deben contener texto."
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if not actual or not nueva or not confirmacion:
+            return Response(
+                {
+                    "detail": "Debes completar todos los campos."
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
         if not usuario.check_password(actual):
             return Response(
                 {
@@ -701,18 +720,21 @@ class CambiarContrasenaView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        if not nueva or not confirmacion:
-            return Response(
-                {
-                    "detail": "Debes completar todos los campos."
-                },
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
         if nueva != confirmacion:
             return Response(
                 {
                     "detail": "Las contraseñas nuevas no coinciden."
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if nueva == actual:
+            return Response(
+                {
+                    "detail": (
+                        "La nueva contraseña debe ser diferente "
+                        "a la actual."
+                    )
                 },
                 status=status.HTTP_400_BAD_REQUEST
             )

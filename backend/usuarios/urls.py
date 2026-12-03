@@ -10,8 +10,6 @@ from .views import (
     ConsentimientoFacialView,
     EnrolamientoFacialView,
     BuscarCoachesView,
-    GestionCoachesView,
-    DetalleGestionCoachView,
     GestionSociosView,
     DetalleGestionSocioView,
     CambiarContrasenaView,
@@ -19,6 +17,9 @@ from .views import (
     MiFichaSaludView,
     FichaSaludSocioDuenaView,
 )
+
+from .views_validacion_registro import ValidacionRegistroView
+
 
 urlpatterns = [
     path(
@@ -30,6 +31,11 @@ urlpatterns = [
         "registro/",
         RegistroSocioView.as_view(),
         name="registro-socio",
+    ),
+    path(
+        "registro/validar/",
+        ValidacionRegistroView.as_view(),
+        name="validar-registro",
     ),
     path(
         "socios/",
@@ -49,7 +55,7 @@ urlpatterns = [
     path(
         "enrolamiento-facial/",
         EnrolamientoFacialView.as_view(),
-        name="enrolamiento-facial"
+        name="enrolamiento-facial",
     ),
     path(
         "coaches/",
@@ -57,23 +63,24 @@ urlpatterns = [
         name="buscar-coaches",
     ),
     path(
-        "gestion-coaches/", 
-        GestionCoachesView.as_view(), 
-        name="gestion-coaches"
+        "gestion-coaches/",
+        GestionCoachesView.as_view(),
+        name="gestion-coaches",
     ),
     path(
-        "gestion-coaches/<int:pk>/", 
+        "gestion-coaches/<int:pk>/",
         DetalleGestionCoachView.as_view(),
-        name="detalle-gestion-coach"),
+        name="detalle-gestion-coach",
+    ),
     path(
         "gestion-socios/",
         GestionSociosView.as_view(),
-        name="gestion-socios"
+        name="gestion-socios",
     ),
     path(
         "gestion-socios/<int:pk>/",
         DetalleGestionSocioView.as_view(),
-        name="detalle-gestion-socio"
+        name="detalle-gestion-socio",
     ),
     path(
         "cambiar-contrasena/",
@@ -83,17 +90,16 @@ urlpatterns = [
     path(
         "mi-imc/",
         RegistroIMCView.as_view(),
-        name="mi-imc"
+        name="mi-imc",
     ),
     path(
         "mi-ficha-salud/",
         MiFichaSaludView.as_view(),
-        name="mi-ficha-salud"
+        name="mi-ficha-salud",
     ),
     path(
         "socios/<int:socio_id>/ficha-salud/",
         FichaSaludSocioDuenaView.as_view(),
-        name="ficha-salud-socio-duena"
+        name="ficha-salud-socio-duena",
     ),
-
 ]

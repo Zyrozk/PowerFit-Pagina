@@ -9,10 +9,7 @@ class ClaseSerializer(serializers.ModelSerializer):
     coach_nombre = serializers.SerializerMethodField()
     cupos_ocupados = serializers.IntegerField(read_only=True)
     cupos_disponibles = serializers.SerializerMethodField()
-    tipo_nombre = serializers.CharField(
-        source="get_tipo_display",
-        read_only=True
-    )
+    tipo_nombre = serializers.SerializerMethodField()
 
     class Meta:
         model = Clase
@@ -38,6 +35,17 @@ class ClaseSerializer(serializers.ModelSerializer):
             "cupos_ocupados",
             "cupos_disponibles"
         ]
+        
+    def get_tipo_nombre(self, obj):
+        if not hasattr(self, "_nombres_tipos"):
+            self._nombres_tipos = dict(
+                TipoClase.objects.values_list("codigo", "nombre")
+            )
+
+        return self._nombres_tipos.get(
+            obj.tipo,
+            dict(Clase.Tipo.choices).get(obj.tipo, obj.tipo)
+        )
 
     def get_cupos_disponibles(self, obj):
         ocupados = getattr(obj, "cupos_ocupados", None)
@@ -71,9 +79,9 @@ class ClaseSerializer(serializers.ModelSerializer):
         return value
 
     def validate_cupos(self, value):
-        if value < 1:
+        if not 1 <= value <= 32767:
             raise serializers.ValidationError(
-                "Debe haber al menos un cupo."
+                "Los cupos deben estar entre 1 y 32767."
             )
 
         return value
@@ -124,7 +132,10 @@ class ClaseSerializer(serializers.ModelSerializer):
         if coach and not coach.is_active:
             if instancia is None or activa or "coach" in attrs:
                 raise serializers.ValidationError({
-                    "coach": "El coach seleccionado está desactivado. Debe seleccionar un coach activo."
+                    "coach": (
+                        "El coach seleccionado está desactivado. "
+                        "Debe seleccionar un coach activo."
+                    )
                 })
 
         tipo = TipoClase.objects.filter(
@@ -183,15 +194,21 @@ class ClaseSerializer(serializers.ModelSerializer):
             )
 
             if instancia:
-                superpuestas = superpuestas.exclude(pk=instancia.pk)
+                superpuestas = superpuestas.exclude(
+                    pk=instancia.pk
+                )
 
             if superpuestas.exists():
                 raise serializers.ValidationError({
-                    "hora_inicio": "Ya existe una clase programada en este horario."
+                    "hora_inicio": (
+                        "Ya existe una clase programada en este horario."
+                    )
                 })
 
         if instancia is None and "cupos" not in attrs:
-            attrs["cupos"] = tipo.cupos_predeterminados
+            attrs["cupos"] = self.validate_cupos(
+                tipo.cupos_predeterminados
+            )
 
         return attrs
 
@@ -232,9 +249,9 @@ class TipoClaseSerializer(serializers.ModelSerializer):
     def validate_nombre(self, value):
         nombre = value.strip()
 
-        if not nombre:
+        if not any(c.isalpha() for c in nombre):
             raise serializers.ValidationError(
-                "El nombre de la clase es obligatorio."
+                "Debes ingresar un nombre de clase válido."
             )
 
         duplicado = TipoClase.objects.filter(
@@ -242,7 +259,9 @@ class TipoClaseSerializer(serializers.ModelSerializer):
         )
 
         if self.instance:
-            duplicado = duplicado.exclude(pk=self.instance.pk)
+            duplicado = duplicado.exclude(
+                pk=self.instance.pk
+            )
 
         if duplicado.exists():
             raise serializers.ValidationError(
@@ -252,9 +271,9 @@ class TipoClaseSerializer(serializers.ModelSerializer):
         return nombre
 
     def validate_cupos_predeterminados(self, value):
-        if value < 1:
+        if not 1 <= value <= 32767:
             raise serializers.ValidationError(
-                "Debe haber al menos un cupo."
+                "Los cupos deben estar entre 1 y 32767."
             )
 
         return value
@@ -303,7 +322,9 @@ class HorarioClaseSerializer(serializers.ModelSerializer):
         if inicio and fin:
             if fin <= inicio:
                 raise serializers.ValidationError({
-                    "hora_fin": "La hora de término debe ser posterior al inicio."
+                    "hora_fin": (
+                        "La hora de término debe ser posterior al inicio."
+                    )
                 })
 
             superpuestos = HorarioClase.objects.filter(
@@ -318,7 +339,9 @@ class HorarioClaseSerializer(serializers.ModelSerializer):
 
             if superpuestos.exists():
                 raise serializers.ValidationError({
-                    "hora_inicio": "Este horario se superpone con otro existente."
+                    "hora_inicio": (
+                        "Este horario se superpone con otro existente."
+                    )
                 })
 
         return attrs

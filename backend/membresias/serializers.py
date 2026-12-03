@@ -1,4 +1,3 @@
-
 from rest_framework import serializers
 
 from .models import (
@@ -7,6 +6,7 @@ from .models import (
     PlanMembresia,
     ConfiguracionPrecio
 )
+from clases.models import Clase, TipoClase
 
 
 class PlanMembresiaSerializer(serializers.ModelSerializer):
@@ -34,9 +34,9 @@ class PlanMembresiaSerializer(serializers.ModelSerializer):
     def validate_nombre(self, value):
         nombre = value.strip()
 
-        if not nombre:
+        if not any(c.isalpha() for c in nombre):
             raise serializers.ValidationError(
-                "Debes ingresar el nombre de la membresía."
+                "Debes ingresar un nombre de membresía válido."
             )
 
         if len(nombre) > 100:
@@ -164,10 +164,7 @@ class ReservaSerializer(serializers.ModelSerializer):
 
     nombre_socio = serializers.SerializerMethodField()
 
-    nombre_clase = serializers.CharField(
-        source="clase.get_tipo_display",
-        read_only=True
-    )
+    nombre_clase = serializers.SerializerMethodField()
 
     fecha_clase = serializers.DateField(
         source="clase.fecha",
@@ -235,6 +232,19 @@ class ReservaSerializer(serializers.ModelSerializer):
             return nombre
 
         return socio.username
+
+    def get_nombre_clase(self, obj):
+        if not hasattr(self, "_nombres_tipos"):
+            self._nombres_tipos = dict(
+                TipoClase.objects.values_list("codigo", "nombre")
+            )
+
+        codigo = obj.clase.tipo
+
+        return self._nombres_tipos.get(
+            codigo,
+            dict(Clase.Tipo.choices).get(codigo, codigo)
+        )
 
     def get_coach_nombre(self, obj):
         coach = obj.clase.coach

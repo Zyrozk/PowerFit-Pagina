@@ -37,10 +37,7 @@ function HistorialPagos({ accessToken, volver }) {
           consulta ? `?${consulta}` : ""
         }`;
 
-        const respuesta = await fetch(url, {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
+        const respuesta = await apiFetch(url, {
           signal: controlador.signal,
         });
 
@@ -164,11 +161,7 @@ const exportarExcel = async () => {
       consulta ? `?${consulta}` : ""
     }`;
 
-    const respuesta = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    });
+    const respuesta = await apiFetch(url);
 
     if (!respuesta.ok) {
       throw new Error("No se pudo exportar el historial de pagos.");
