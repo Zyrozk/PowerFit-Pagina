@@ -1,7 +1,41 @@
-
 export const API_URL = import.meta.env.VITE_API_URL;
 
+const CLAVE_SESION = "powerfit_sesion";
+
 let sesionActual = null;
+
+function guardarSesion(sesion) {
+  sessionStorage.setItem(
+    CLAVE_SESION,
+    JSON.stringify({
+      access: sesion.accessToken,
+      refresh: sesion.refreshToken,
+    })
+  );
+}
+
+export function recuperarSesion() {
+  try {
+    const datos = JSON.parse(
+      sessionStorage.getItem(CLAVE_SESION)
+    );
+
+    if (
+      typeof datos?.access !== "string" ||
+      typeof datos?.refresh !== "string" ||
+      !datos.access ||
+      !datos.refresh
+    ) {
+      sessionStorage.removeItem(CLAVE_SESION);
+      return null;
+    }
+
+    return datos;
+  } catch {
+    sessionStorage.removeItem(CLAVE_SESION);
+    return null;
+  }
+}
 
 export function configurarSesion(tokens, alExpirar) {
   sesionActual = {
@@ -10,10 +44,13 @@ export function configurarSesion(tokens, alExpirar) {
     renovacion: null,
     alExpirar,
   };
+
+  guardarSesion(sesionActual);
 }
 
 export function limpiarSesion() {
   sesionActual = null;
+  sessionStorage.removeItem(CLAVE_SESION);
 }
 
 function expirarSesion(sesion) {
@@ -21,7 +58,7 @@ function expirarSesion(sesion) {
     return;
   }
 
-  sesionActual = null;
+  limpiarSesion();
   sesion.alExpirar?.();
 }
 
@@ -83,6 +120,8 @@ async function renovarToken(sesion) {
     if (datos.refresh) {
       sesion.refreshToken = datos.refresh;
     }
+
+    guardarSesion(sesion);
 
     return sesion.accessToken;
   })();

@@ -613,3 +613,47 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+.boton-olvidar-contrasena {
+  background: transparent;
+  border: none;
+  color: #198754;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  padding: 0;
+  cursor: pointer;
+}
+
+.boton-olvidar-contrasena:hover {
+  color: #146c43;
+  text-decoration: underline;
+}
+
+.boton-olvidar-contrasena:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.recuperacion-descripcion {
+  color: #555;
+  font-size: 15px;
+  line-height: 1.6;
+  text-align: center;
+  margin: 0 0 25px;
+}
+
+.recuperacion-error {
+  color: #dc3545;
+  font-size: 14px;
+  margin: 0;
+}
+
+.boton-ingresar:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.boton-ingresar:disabled:hover {
+  background: #198754;
+}

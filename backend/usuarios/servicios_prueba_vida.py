@@ -150,13 +150,6 @@ def analizar_puntos_faciales(puntos_faciales):
     apertura_izquierda + apertura_derecha
     ) / 2.0
 
-    print(
-        f"Ojo izquierdo: {apertura_izquierda:.4f} | "
-        f"Ojo derecho: {apertura_derecha:.4f} | "
-        f"Promedio: {apertura_promedio:.4f}",
-        flush=True
-    )
-
     orientacion = calcular_orientacion_cabeza(
             puntos_faciales
         )

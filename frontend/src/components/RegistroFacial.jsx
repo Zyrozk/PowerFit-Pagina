@@ -23,19 +23,16 @@ function RegistroFacial({ socio, accessToken, volver }) {
 
       try {
         const opciones = {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
           signal: controlador.signal,
         };
 
         const [respuestaEstado, respuestaCondiciones] =
           await Promise.all([
-            fetch(
+            apiFetch(
               `${API_URL}/usuarios/socios/${socio.id}/registro-facial/`,
               opciones
             ),
-            fetch(
+            apiFetch(
               `${API_URL}/usuarios/enrolamiento-facial/?socio_id=${socio.id}`,
               opciones
             ),

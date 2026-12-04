@@ -1,0 +1,511 @@
+&lt;!DOCTYPE html&gt;
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="referrer" content="no-referrer">
+    <meta name="robots" content="noindex, nofollow">
+
+    <title>Recuperar contraseña | PowerFit Copiapó</title>
+
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: #e8f5ec;
+            font-family: Arial, sans-serif;
+            padding: 20px;
+            color: #222;
+        }
+
+        .tarjeta {
+            width: 100%;
+            max-width: 440px;
+            background: white;
+            padding: 32px;
+            border-radius: 20px;
+            box-shadow: 0 8px 30px rgba(0, 0, 0, 0.08);
+        }
+
+        .encabezado {
+            text-align: center;
+            margin-bottom: 28px;
+        }
+
+        .logo {
+            width: 65px;
+            height: 65px;
+            background: #198754;
+            color: white;
+            border-radius: 18px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 32px;
+            font-weight: bold;
+            margin: 0 auto 16px;
+        }
+
+        h1 {
+            font-size: 24px;
+            margin: 0 0 8px;
+            color: #198754;
+        }
+
+        h2 {
+            font-size: 20px;
+            margin-bottom: 10px;
+        }
+
+        p {
+            font-size: 14px;
+            line-height: 1.6;
+            color: #666;
+        }
+
+        label {
+            display: block;
+            font-size: 14px;
+            font-weight: bold;
+            margin-bottom: 8px;
+        }
+
+        .campo {
+            margin-bottom: 20px;
+        }
+
+        .entrada {
+            display: flex;
+            align-items: center;
+            border: 1px solid #ccc;
+            border-radius: 10px;
+            overflow: hidden;
+        }
+
+        .entrada:focus-within {
+            border-color: #198754;
+            outline: 2px solid #d1e7dd;
+        }
+
+        input {
+            width: 100%;
+            min-width: 0;
+            padding: 14px;
+            border: none;
+            outline: none;
+            font-size: 16px;
+        }
+
+        .mostrar {
+            background: transparent;
+            border: none;
+            padding: 12px;
+            cursor: pointer;
+            color: #555;
+            font-size: 12px;
+        }
+
+        .requisitos {
+            list-style: none;
+            padding: 0;
+            margin: 0 0 22px;
+            font-size: 13px;
+        }
+
+        .requisitos li {
+            margin-bottom: 9px;
+            color: #666;
+        }
+
+        .requisitos li::before {
+            content: "○";
+            margin-right: 8px;
+        }
+
+        .requisitos li.valido {
+            color: #15803d;
+        }
+
+        .requisitos li.valido::before {
+            content: "✓";
+        }
+
+        .boton {
+            width: 100%;
+            padding: 15px;
+            border: none;
+            border-radius: 10px;
+            background: #198754;
+            color: white;
+            font-size: 15px;
+            font-weight: bold;
+            cursor: pointer;
+        }
+
+        .boton:hover:not(:disabled) {
+            background: #146c43;
+        }
+
+        .boton:disabled {
+            background: #a3c9b4;
+            cursor: not-allowed;
+        }
+
+        .mensaje {
+            padding: 14px;
+            border-radius: 10px;
+            margin-bottom: 20px;
+            font-size: 14px;
+            line-height: 1.5;
+            overflow-wrap: anywhere;
+        }
+
+        .error {
+            background: #fef2f2;
+            color: #b91c1c;
+        }
+
+        .exito {
+            background: #f0fdf4;
+            color: #166534;
+        }
+
+        .pie {
+            text-align: center;
+            font-size: 12px;
+            margin-top: 24px;
+            color: #777;
+        }
+
+        [hidden] {
+            display: none !important;
+        }
+    </style>
+</head>
+
+<body>
+
+    <main class="tarjeta">
+
+        <div class="encabezado">
+            <div class="logo">P</div>
+            <h1>PowerFit Copiapó</h1>
+            <p>Recuperación de contraseña</p>
+        </div>
+
+        <div id="mensaje"
+             class="mensaje"
+             role="status"
+             aria-live="polite"
+             hidden>
+        </div>
+
+        <section id="contenido">
+
+            <h2>Crea tu nueva contraseña</h2>
+
+            <p>
+                Ingresa una contraseña segura para
+                recuperar el acceso a tu cuenta.
+            </p>
+
+            <form id="formulario">
+
+                <div class="campo">
+
+                    <label for="contrasena">
+                        Nueva contraseña
+                    </label>
+
+                    <div class="entrada">
+
+                        <input
+                            type="password"
+                            id="contrasena"
+                            maxlength="128"
+                            autocomplete="new-password"
+                            required
+                        >
+
+                        <button
+                            type="button"
+                            class="mostrar"
+                            data-campo="contrasena"
+                        >
+                            Mostrar
+                        </button>
+
+                    </div>
+
+                </div>
+
+                <ul class="requisitos">
+
+                    <li id="longitud">
+                        Mínimo 9 caracteres
+                    </li>
+
+                    <li id="mayuscula">
+                        Una letra mayúscula
+                    </li>
+
+                    <li id="minuscula">
+                        Una letra minúscula
+                    </li>
+
+                    <li id="numero">
+                        Un número
+                    </li>
+
+                    <li id="especial">
+                        Un carácter especial
+                    </li>
+
+                </ul>
+
+                <div class="campo">
+
+                    <label for="confirmacion">
+                        Confirmar contraseña
+                    </label>
+
+                    <div class="entrada">
+
+                        <input
+                            type="password"
+                            id="confirmacion"
+                            maxlength="128"
+                            autocomplete="new-password"
+                            required
+                        >
+
+                        <button
+                            type="button"
+                            class="mostrar"
+                            data-campo="confirmacion"
+                        >
+                            Mostrar
+                        </button>
+
+                    </div>
+
+                    <p id="coincidencia"></p>
+
+                </div>
+
+                <button
+                    type="submit"
+                    id="boton"
+                    class="boton"
+                    disabled
+                >
+                    Restablecer contraseña
+                </button>
+
+            </form>
+
+        </section>
+
+        <section id="finalizado" hidden>
+
+            <h2>¡Contraseña actualizada!</h2>
+
+            <p>
+                Tu contraseña se ha restablecido correctamente.
+                Ya puedes iniciar sesión nuevamente en PowerFit
+                Copiapó con tu nueva contraseña.
+            </p>
+
+            <p>
+                Puedes cerrar esta ventana.
+            </p>
+
+        </section>
+
+        <div class="pie">
+            PowerFit Copiapó · Recuperación segura
+        </div>
+
+    </main>
+
+    <script>
+        const parametros = new URLSearchParams(
+            window.location.search
+        );
+
+        const uid = parametros.get("uid");
+        const token = parametros.get("token");
+        const enlaceValido = "{{ enlace_valido|yesno:'true,false' }}" === "true";
+
+        const formulario = document.getElementById("formulario");
+        const contrasena = document.getElementById("contrasena");
+        const confirmacion = document.getElementById("confirmacion");
+        const boton = document.getElementById("boton");
+        const mensaje = document.getElementById("mensaje");
+        const contenido = document.getElementById("contenido");
+        const finalizado = document.getElementById("finalizado");
+        const coincidencia = document.getElementById("coincidencia");
+
+        let enviando = false;
+
+        window.history.replaceState(
+            null,
+            "",
+            window.location.pathname
+        );
+
+        function mostrarMensaje(texto, tipo) {
+            mensaje.textContent = texto;
+            mensaje.className = "mensaje " + tipo;
+            mensaje.hidden = false;
+        }
+
+        function validarFormulario() {
+            const valor = contrasena.value;
+
+            const requisitos = {
+                longitud: valor.length >= 9 && valor.length <= 128,
+                mayuscula: /[A-Z]/.test(valor),
+                minuscula: /[a-z]/.test(valor),
+                numero: /[0-9]/.test(valor),
+                especial: Array.from(valor).some(
+                    caracter => !/[\p{L}\p{N}\s]/u.test(caracter)
+                )
+            };
+
+            Object.entries(requisitos).forEach(([id, valido]) => {
+                document.getElementById(id)
+                    .classList.toggle("valido", valido);
+            });
+
+            const coinciden =
+                confirmacion.value.length > 0 &&
+                valor === confirmacion.value;
+
+            if (confirmacion.value.length > 0) {
+                coincidencia.textContent = coinciden
+                    ? "Las contraseñas coinciden."
+                    : "Las contraseñas no coinciden.";
+
+                coincidencia.style.color = coinciden
+                    ? "#15803d"
+                    : "#b91c1c";
+            } else {
+                coincidencia.textContent = "";
+            }
+
+            const valido =
+                Object.values(requisitos).every(Boolean) &&
+                coinciden &&
+                Boolean(uid && token && enlaceValido);
+
+            boton.disabled = !valido || enviando;
+
+            return valido;
+        }
+
+        contrasena.addEventListener("input", validarFormulario);
+        confirmacion.addEventListener("input", validarFormulario);
+
+        document.querySelectorAll(".mostrar").forEach(control => {
+            control.addEventListener("click", () => {
+                const campo = document.getElementById(
+                    control.dataset.campo
+                );
+
+                const visible = campo.type === "password";
+
+                campo.type = visible ? "text" : "password";
+
+                control.textContent = visible
+                    ? "Ocultar"
+                    : "Mostrar";
+            });
+        });
+
+        if (!uid || !token || !enlaceValido) {
+            contenido.hidden = true;
+
+            mostrarMensaje(
+                "El enlace no es válido, ha expirado o ya fue utilizado. Solicita uno nuevo desde PowerFit Copiapó.",
+                "error"
+            );
+        }
+
+        formulario.addEventListener("submit", async evento => {
+            evento.preventDefault();
+
+            if (enviando || !validarFormulario()) {
+                return;
+            }
+
+            enviando = true;
+            boton.disabled = true;
+            boton.textContent = "Actualizando contraseña...";
+            mensaje.hidden = true;
+
+            try {
+                const respuesta = await fetch(
+                    "/api/usuarios/restablecer-contrasena/",
+                    {
+                        method: "POST",
+                        headers: {
+                            "Content-Type": "application/json"
+                        },
+                        credentials: "omit",
+                        body: JSON.stringify({
+                            uid: uid,
+                            token: token,
+                            contrasena: contrasena.value,
+                            confirmacion: confirmacion.value
+                        })
+                    }
+                );
+
+                const datos = await respuesta.json()
+                    .catch(() => ({}));
+
+                if (!respuesta.ok) {
+                    const detalle = Array.isArray(datos.detail)
+                        ? datos.detail.join(" ")
+                        : datos.detail;
+
+                    throw new Error(
+                        detalle ||
+                        "No se pudo restablecer la contraseña."
+                    );
+                }
+
+                formulario.reset();
+                contenido.hidden = true;
+                finalizado.hidden = false;
+
+                mostrarMensaje(
+                    "Contraseña restablecida exitosamente.",
+                    "exito"
+                );
+
+            } catch (error) {
+                mostrarMensaje(
+                    error.message ||
+                    "Ocurrió un error de conexión.",
+                    "error"
+                );
+
+            } finally {
+                enviando = false;
+                boton.textContent = "Restablecer contraseña";
+                validarFormulario();
+            }
+        });
+    </script>
+
+</body>
+</html>

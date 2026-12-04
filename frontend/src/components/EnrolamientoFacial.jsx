@@ -35,10 +35,7 @@ function EnrolamientoFacial({ accessToken, volver }) {
           consulta ? `?${consulta}` : ""
         }`;
 
-        const respuesta = await fetch(url, {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
+        const respuesta = await apiFetch(url, {
           signal: controlador.signal,
         });
 

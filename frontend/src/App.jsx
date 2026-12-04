@@ -1,13 +1,15 @@
-
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import API_URL, {
   configurarSesion,
   limpiarSesion,
+  recuperarSesion,
+  apiFetch,
 } from "./services/api";
 import PanelDuena from "./components/PanelDuena";
 import HistorialPagos from "./components/HistorialPagos";
 import EnrolamientoFacial from "./components/EnrolamientoFacial";
 import "./App.css";
+import RecuperarContrasena from "./components/RecuperarContrasena";
 
 function App() {
   const [usuario, setUsuario] = useState("");
@@ -15,7 +17,23 @@ function App() {
   const [error, setError] = useState("");
   const [cargando, setCargando] = useState(false);
   const [sesion, setSesion] = useState(null);
-  const [pantalla, setPantalla] = useState("panel");
+  const [recuperandoContrasena, setRecuperandoContrasena] = useState(false);
+
+  const [pantalla, setPantalla] = useState(() => {
+    const guardada = sessionStorage.getItem("powerfit_pantalla");
+
+    return ["panel", "historial", "enrolamiento"].includes(guardada)
+      ? guardada
+      : "panel";
+  });
+
+  const [restaurando, setRestaurando] = useState(true);
+
+  const restauracionIniciada = useRef(false);
+
+  useEffect(() => {
+    sessionStorage.setItem("powerfit_pantalla", pantalla);
+  }, [pantalla]);
 
   const sesionExpirada = () => {
     limpiarSesion();
@@ -26,6 +44,70 @@ function App() {
       "Tu sesión ha expirado. Inicia sesión nuevamente."
     );
   };
+
+  useEffect(() => {
+    if (restauracionIniciada.current) {
+      return;
+    }
+
+    restauracionIniciada.current = true;
+
+    const restaurarSesion = async () => {
+      try {
+        const tokens = recuperarSesion();
+
+        if (!tokens) {
+          setPantalla("panel");
+          return;
+        }
+
+        configurarSesion(tokens, sesionExpirada);
+
+        const respuestaPerfil = await apiFetch(
+          `${API_URL}/usuarios/mi-perfil/`
+        );
+
+        if (!respuestaPerfil.ok) {
+          throw new Error(
+            "No se pudo verificar la sesión."
+          );
+        }
+
+        const perfil = await respuestaPerfil.json();
+
+        if (perfil.rol !== "DUENA") {
+          throw new Error(
+            "No tienes permisos para acceder al panel de administración."
+          );
+        }
+
+        const tokensActualizados = recuperarSesion();
+
+        if (!tokensActualizados) {
+          throw new Error(
+            "La sesión ya no está disponible."
+          );
+        }
+
+        setSesion({
+          usuario: perfil,
+          accessToken: tokensActualizados.access,
+        });
+      } catch (err) {
+        limpiarSesion();
+        setSesion(null);
+        setPantalla("panel");
+        setError(
+          err.message ||
+          "Debes iniciar sesión nuevamente."
+        );
+      } finally {
+        setRestaurando(false);
+      }
+    };
+
+    restaurarSesion();
+  }, []);
 
   const iniciarSesion = async (e) => {
     e.preventDefault();
@@ -117,6 +199,30 @@ function App() {
     setPantalla("panel");
   };
 
+  if (restaurando) {
+    return (
+      <div className="contenedor">
+        <div className="login-tarjeta">
+          <div className="login-encabezado">
+            <div className="login-icono">P</div>
+            <h1>PowerFit Copiapó</h1>
+            <p>Verificando sesión...</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (!sesion && recuperandoContrasena) {
+  return (
+    <RecuperarContrasena
+      volver={() => {
+        setRecuperandoContrasena(false);
+        setError("");
+      }}
+    />
+  );
+}
+
   if (sesion) {
     if (pantalla === "historial") {
       return (
@@ -194,6 +300,18 @@ function App() {
               required
             />
           </div>
+          <button
+            type="button"
+            className="boton-olvidar-contrasena"
+            disabled={cargando}
+            onClick={() => {
+              setError("");
+              setContrasena("");
+              setRecuperandoContrasena(true);
+            }}
+          >
+            ¿Has olvidado tu contraseña?
+          </button>
 
           {error && (
             <p

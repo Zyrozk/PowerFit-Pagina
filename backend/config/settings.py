@@ -132,6 +132,10 @@ REST_FRAMEWORK = {
         "rest_framework.permissions.IsAuthenticated",
     ],
 }
+SIMPLE_JWT = {
+    "CHECK_REVOKE_TOKEN": True,
+    "TOKEN_REFRESH_SERIALIZER": "usuarios.jwt_refresh.PowerFitTokenRefreshSerializer",
+}
 
 CORS_ALLOWED_ORIGINS = [
     "http://localhost:5173",
@@ -140,3 +144,17 @@ CORS_ALLOWED_ORIGINS = [
 
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
+
+RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
+
+RESEND_FROM_EMAIL = os.getenv(
+    "RESEND_FROM_EMAIL",
+    "PowerFit Copiapo <no-reply@powerfitcopiapo.cl>"
+)
+
+PASSWORD_RESET_TIMEOUT = 1800
+
+PASSWORD_RESET_URL = os.getenv(
+    "PASSWORD_RESET_URL",
+    "http://localhost:8000/api/usuarios/restablecer-contrasena/"
+)

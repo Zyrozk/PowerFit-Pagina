@@ -679,7 +679,7 @@ class EnrolamientoFacialView(APIView):
                 ),
                 "enrolamiento_disponible": False,
             },
-            status=status.HTTP_201_CREATEDa
+            status=status.HTTP_201_CREATED
         )
 
 

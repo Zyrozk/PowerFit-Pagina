@@ -18,3 +18,4 @@ tzdata==2026.5
 gunicorn
 django-storages[google]
 whitenoise
+resend==2.56.2

@@ -194,13 +194,10 @@ function CamaraFacial({
       formulario.append("socio_id", String(socio.id));
       formulario.append("imagen", archivoFotografia);
 
-      const respuesta = await fetch(
+      const respuesta = await apiFetch(
         `${API_URL}/usuarios/enrolamiento-facial/`,
         {
           method: "POST",
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-          },
           body: formulario,
         }
       );

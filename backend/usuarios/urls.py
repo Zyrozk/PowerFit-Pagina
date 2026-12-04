@@ -20,6 +20,10 @@ from .views import (
 
 from .views_validacion_registro import ValidacionRegistroView
 
+from .views_recuperacion import (
+    SolicitarRecuperacionView,
+    RestablecerContrasenaView,
+)
 
 urlpatterns = [
     path(
@@ -101,5 +105,15 @@ urlpatterns = [
         "socios/<int:socio_id>/ficha-salud/",
         FichaSaludSocioDuenaView.as_view(),
         name="ficha-salud-socio-duena",
+    ),
+    path(
+    "solicitar-recuperacion/",
+    SolicitarRecuperacionView.as_view(),
+    name="solicitar-recuperacion",
+    ),
+    path(
+    "restablecer-contrasena/",
+    RestablecerContrasenaView.as_view(),
+    name="restablecer-contrasena",
     ),
 ]

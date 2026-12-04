@@ -145,44 +145,13 @@ def validar_prueba_vida_con_identidad(
 
     resultados = []
 
-    print(
-        f"Dirección requerida: {direccion}",
-        flush=True
-    )
+    for archivo in archivos:
 
-    for indice, archivo in enumerate(archivos, start=1):
+        imagen = procesar_imagen_facial(archivo)
 
-        print(
-            f"Analizando fotograma {indice}/{len(archivos)}",
-            flush=True
-        )
-
-        try:
-            imagen = procesar_imagen_facial(archivo)
-
-            print(
-                f"Resolución: {imagen.shape[1]}x{imagen.shape[0]}",
-                flush=True
-            )
-
-            resultado = analizar_fotograma_con_identidad(
-                imagen,
-                vector_registrado
-            )
-
-        except ValueError as error:
-            print(
-                f"ERROR EN FOTOGRAMA {indice}: {error}",
-                flush=True
-            )
-            raise
-
-        print(
-            f"Fotograma {indice}: "
-            f"Coincidencia={resultado['coincidencia']}, "
-            f"Ojos={resultado.get('estado_ojos')}, "
-            f"Cabeza={resultado.get('estado_cabeza')}",
-            flush=True
+        resultado = analizar_fotograma_con_identidad(
+            imagen,
+            vector_registrado
         )
 
         if not resultado["coincidencia"]:
@@ -204,13 +173,6 @@ def validar_prueba_vida_con_identidad(
     secuencia = validar_secuencia_movimientos(
         resultados,
         direccion
-    )
-
-    print(
-        f"Pasos completados: "
-        f"{secuencia['pasos_completados']}/"
-        f"{secuencia['pasos_requeridos']}",
-        flush=True
     )
 
     if not secuencia["superada"]:
