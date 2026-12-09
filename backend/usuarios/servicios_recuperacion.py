@@ -1,4 +1,4 @@
-import resend
+import requests
 
 from urllib.parse import urlencode
 from django.conf import settings
@@ -25,7 +25,6 @@ def enviar_correo_recuperacion(usuario):
             "El servicio de correo no está configurado."
         )
 
-    resend.api_key = settings.RESEND_API_KEY
 
     enlace = generar_enlace_recuperacion(usuario)
 
@@ -143,9 +142,21 @@ def enviar_correo_recuperacion(usuario):
     </div>
     """
 
-    return resend.Emails.send({
-        "from": settings.RESEND_FROM_EMAIL,
-        "to": [usuario.email],
-        "subject": "Recuperación de contraseña - PowerFit Copiapó",
-        "html": contenido,
-    })
+    respuesta = requests.post(
+        "https://api.resend.com/emails",
+        headers={
+            "Authorization": f"Bearer {settings.RESEND_API_KEY.strip()}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "from": settings.RESEND_FROM_EMAIL,
+            "to": [usuario.email],
+            "subject": "Recuperación de contraseña - PowerFit Copiapó",
+            "html": contenido,
+        },
+        timeout=30,
+    )
+
+    respuesta.raise_for_status()
+
+    return respuesta.json()

@@ -67,9 +67,12 @@ class SolicitarRecuperacionView(APIView):
         if usuario and usuario.has_usable_password():
             try:
                 enviar_correo_recuperacion(usuario)
-            except Exception:
+            except Exception as error:
                 logger.error(
-                    "No se pudo enviar un correo de recuperación."
+                    "Error al enviar correo de recuperación. Tipo: %s. Código: %s. Error API: %s",
+                    type(error).__name__,
+                    getattr(error, "code", None),
+                    getattr(error, "error_type", None)
                 )
 
         return Response(
