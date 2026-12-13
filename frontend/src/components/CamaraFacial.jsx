@@ -792,13 +792,28 @@ function CamaraFacial({
             <>
               <p>
                 Colócate frente a la cámara, mantén el
-                rostro visible y procura tener buena
-                iluminación.
+                rostro completamente visible y procura
+                tener buena iluminación.
               </p>
 
               <p>
-                Evita cubrir tu rostro con objetos que
-                puedan dificultar su identificación.
+                Retira temporalmente los accesorios que
+                puedan ocultar tu rostro o generar sombras,
+                como gorros, jockeys, lentes de sol o
+                mascarillas, siempre que sea posible
+                hacerlo de forma segura.
+              </p>
+
+              <p>
+                Si utilizas lentes ópticos, evita los
+                reflejos o retíralos temporalmente si
+                dificultan la detección de tus ojos.
+              </p>
+
+              <p>
+                Mantén el cabello apartado del rostro
+                si cubre tus ojos o dificulta el
+                reconocimiento facial.
               </p>
 
               <p>
