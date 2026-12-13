@@ -34,6 +34,12 @@ from .servicios_faciales import (
 
 from django.core.exceptions import ValidationError
 
+from .servicios_enrolamiento_facial import (
+    generar_desafio_enrolamiento,
+    consumir_desafio_enrolamiento,
+    validar_prueba_vida_enrolamiento,
+)
+
 
 Usuario = get_user_model()
 
@@ -494,13 +500,64 @@ class EnrolamientoFacialView(APIView):
                     "El socio no cumple las condiciones "
                     "para realizar el enrolamiento facial."
                 ),
-            },
+                        },
             status=status.HTTP_200_OK
         )
 
+    def generar_desafio(self, request):
+        socio_id = request.data.get("socio_id")
+
+        if socio_id is None or not str(socio_id).isdecimal():
+            return Response(
+                {"error": "Debe proporcionar un socio_id válido."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        socio = Usuario.objects.filter(
+            pk=int(socio_id),
+            rol="SOCIO",
+            is_active=True,
+        ).first()
+
+        if socio is None:
+            raise NotFound(
+                "No se encontró un socio activo con ese ID."
+            )
+
+        registro = RegistroFacial.objects.filter(
+            socio=socio
+        ).first()
+
+        motivos = self.obtener_motivos(registro)
+
+        if motivos:
+            return Response(
+                {
+                    "error": "El socio no puede realizar el enrolamiento facial.",
+                    "motivos": motivos,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        desafio = generar_desafio_enrolamiento(
+            socio_id=socio.id,
+            duena_id=request.user.id,
+            fecha_consentimiento=registro.fecha_confirmacion_socio,
+        )
+
+        return Response(
+            desafio,
+            status=status.HTTP_200_OK,
+        )
+
     def post(self, request):
+        if request.data.get("accion") == "generar_desafio":
+            return self.generar_desafio(request)
+
         socio_id = request.data.get("socio_id")
         imagen = request.FILES.get("imagen")
+        token_desafio = request.data.get("token_desafio")
+        fotogramas = request.FILES.getlist("fotogramas")
 
         if (
             socio_id is None
@@ -555,11 +612,23 @@ class EnrolamientoFacialView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+
         try:
-            vector = generar_vector_facial(imagen)
+            resultado_prueba = validar_prueba_vida_enrolamiento(
+                token=token_desafio,
+                socio_id=socio.id,
+                duena_id=request.user.id,
+                fecha_consentimiento=registro.fecha_confirmacion_socio,
+                fotogramas=fotogramas,
+                imagen_final=imagen,
+            )
+
+            vector = resultado_prueba["vector_facial"]
+
             datos_biometricos = serializar_vector_facial(
                 vector
             )
+
 
         except ValueError as error:
             return Response(
@@ -608,12 +677,28 @@ class EnrolamientoFacialView(APIView):
                         status=status.HTTP_400_BAD_REQUEST
                     )
 
+
+                try:
+                    consumir_desafio_enrolamiento(
+                        token=token_desafio,
+                        socio_id=socio_actual.id,
+                        duena_id=request.user.id,
+                        fecha_consentimiento=registro_actual.fecha_confirmacion_socio,
+                    )
+
+                except ValueError as error:
+                    return Response(
+                        {"error": str(error)},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
                 registro_actual = (
                     guardar_datos_faciales_cifrados(
                         registro_actual,
                         datos_biometricos
                     )
                 )
+
 
                 registro_actual.activo = True
                 registro_actual.fecha_enrolamiento = (

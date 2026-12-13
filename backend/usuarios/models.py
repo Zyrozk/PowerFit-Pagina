@@ -201,3 +201,22 @@ class FichaSalud(models.Model):
 
     def __str__(self):
         return f"Ficha de salud de {self.socio.username}"
+
+
+class DesafioEnrolamientoUtilizado(models.Model):
+    nonce = models.CharField(
+        max_length=64,
+        unique=True,
+        editable=False
+    )
+
+    fecha_utilizacion = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    class Meta:
+        verbose_name = "Desafío de enrolamiento utilizado"
+        verbose_name_plural = "Desafíos de enrolamiento utilizados"
+
+    def __str__(self):
+        return f"Desafío utilizado: {self.id}"

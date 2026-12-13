@@ -30,3 +30,4 @@ requirements_respaldo.txt
 respaldos/
 prueba_*.py
 verificar_secretos.py
+config/settings_test.py

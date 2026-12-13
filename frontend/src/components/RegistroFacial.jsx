@@ -1,4 +1,3 @@
-
 import { useEffect, useState } from "react";
 import API_URL, { apiFetch } from "../services/api";
 import CamaraFacial from "./CamaraFacial";
@@ -80,6 +79,9 @@ function RegistroFacial({ socio, accessToken, volver }) {
     condiciones?.enrolamiento_disponible === true &&
     estadoFacial?.activo === false;
 
+  const enrolamientoCompletado =
+    estadoFacial?.activo === true;
+
   const actualizarEstado = () => {
     setConsentimiento(false);
     setActualizacion((anterior) => anterior + 1);
@@ -139,7 +141,7 @@ function RegistroFacial({ socio, accessToken, volver }) {
               <div className="camara-instrucciones">
                 <h3>Estado del enrolamiento</h3>
 
-                {estadoFacial.activo ? (
+                {enrolamientoCompletado ? (
                   <p>
                     🟢 El socio tiene un registro facial activo.
                   </p>
@@ -164,16 +166,14 @@ function RegistroFacial({ socio, accessToken, volver }) {
                 </p>
 
                 <p>
-                  Consentimiento confirmado por el socio:{" "}
+                  Enrolamiento facial completado:{" "}
                   <strong>
-                    {estadoFacial.consentimiento_confirmado_por_socio
-                      ? "Sí"
-                      : "No"}
+                    {enrolamientoCompletado ? "Sí" : "No"}
                   </strong>
                 </p>
               </div>
 
-              {!estadoFacial.activo &&
+              {!enrolamientoCompletado &&
                 !enrolamientoDisponible && (
                   <div className="camara-instrucciones">
                     <h3>Enrolamiento no disponible</h3>
@@ -232,7 +232,7 @@ function RegistroFacial({ socio, accessToken, volver }) {
                 </>
               )}
 
-              {estadoFacial.activo && (
+              {enrolamientoCompletado && (
                 <div className="camara-instrucciones">
                   <h3>Registro facial completado</h3>
 

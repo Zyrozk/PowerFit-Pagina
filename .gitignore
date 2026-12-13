@@ -23,3 +23,8 @@ coverage/
 .vscode/
 .idea/
 *.log
+
+/backend/prueba_rostro.jpeg
+/backend/prueba_rostro_2.jpeg
+/backend/prueba_rostro_3.jpeg
+/backend/fotogramas_prueba/
