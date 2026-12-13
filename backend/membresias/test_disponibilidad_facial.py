@@ -421,3 +421,125 @@ class DisponibilidadFacialTest(TestCase):
             respuesta.data["total_disponibles"],
             1
         )
+
+    def comprobar_totales(
+        self,
+        inscritos,
+        registrados,
+        pendientes,
+        disponibles
+    ):
+
+        respuesta = self.consultar()
+
+        self.assertEqual(
+            respuesta.status_code,
+            200,
+            respuesta.data
+        )
+
+        self.assertEqual(
+            respuesta.data["total_inscritos"],
+            inscritos
+        )
+
+        self.assertEqual(
+            respuesta.data["total_registrados"],
+            registrados
+        )
+
+        self.assertEqual(
+            respuesta.data["total_pendientes"],
+            pendientes
+        )
+
+        self.assertEqual(
+            respuesta.data["total_disponibles"],
+            disponibles
+        )
+
+        return respuesta
+
+    def test_totales_asistencia_registrada(self):
+
+        self.reserva.asistencia = Reserva.Asistencia.ASISTIO
+        self.reserva.save()
+
+        respuesta = self.comprobar_totales(1, 1, 0, 0)
+
+        self.assertFalse(respuesta.data["disponible"])
+
+        self.assertEqual(
+            respuesta.data["codigo"],
+            "ASISTENCIA_RESUELTA"
+        )
+
+    def test_totales_socio_sin_enrolamiento(self):
+
+        self.registro.delete()
+
+        respuesta = self.comprobar_totales(1, 0, 1, 0)
+
+        self.assertFalse(respuesta.data["disponible"])
+
+        self.assertEqual(
+            respuesta.data["codigo"],
+            "SIN_SOCIOS_HABILITADOS"
+        )
+
+    def test_totales_clase_sin_reservas(self):
+
+        self.reserva.delete()
+
+        respuesta = self.comprobar_totales(0, 0, 0, 0)
+
+        self.assertEqual(
+            respuesta.data["codigo"],
+            "SIN_RESERVAS"
+        )
+
+    def test_totales_sesion_deshabilitada(self):
+
+        self.sesion.habilitada = False
+        self.sesion.save()
+
+        respuesta = self.comprobar_totales(1, 0, 1, 0)
+
+        self.assertEqual(
+            respuesta.data["codigo"],
+            "SESION_NO_DISPONIBLE"
+        )
+
+    def test_totales_reserva_cancelada(self):
+
+        self.reserva.estado = Reserva.Estado.CANCELADA
+        self.reserva.save()
+
+        self.comprobar_totales(0, 0, 0, 0)
+
+    def test_totales_actualizados_despues_de_asistencia(self):
+
+        self.comprobar_totales(1, 0, 1, 1)
+
+        self.reserva.asistencia = Reserva.Asistencia.ASISTIO
+        self.reserva.save()
+
+        self.comprobar_totales(1, 1, 0, 0)
+
+    def test_totales_coach_asistencia_registrada(self):
+
+        self.client.force_authenticate(
+            user=self.coach
+        )
+
+        self.reserva.asistencia = Reserva.Asistencia.ASISTIO
+        self.reserva.save()
+
+        self.comprobar_totales(1, 1, 0, 0)
+
+    def test_totales_asistencia_no_asistio(self):
+
+        self.reserva.asistencia = Reserva.Asistencia.NO_ASISTIO
+        self.reserva.save()
+
+        self.comprobar_totales(1, 0, 0, 0)

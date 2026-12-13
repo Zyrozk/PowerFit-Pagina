@@ -53,13 +53,26 @@ def puede_administrar_clase(usuario, clase):
     return False
 
 
-def respuesta_no_disponible(codigo, mensaje):
+def respuesta_no_disponible(
+    codigo,
+    mensaje,
+    clase_id=None,
+    total_inscritos=0,
+    total_registrados=0,
+    total_pendientes=0,
+    total_disponibles=0,
+):
 
     return Response(
         {
             "disponible": False,
             "codigo": codigo,
             "mensaje": mensaje,
+            "clase_id": clase_id,
+            "total_inscritos": total_inscritos,
+            "total_registrados": total_registrados,
+            "total_pendientes": total_pendientes,
+            "total_disponibles": total_disponibles,
             "reservas": [],
         },
         status=status.HTTP_200_OK
@@ -113,35 +126,6 @@ class DisponibilidadAsistenciaFacialView(APIView):
                 status=status.HTTP_404_NOT_FOUND
             )
 
-        if not clase.activa:
-
-            return respuesta_no_disponible(
-                "CLASE_INACTIVA",
-                "La clase seleccionada no está activa."
-            )
-
-        if clase.fecha != timezone.localdate():
-
-            return respuesta_no_disponible(
-                "FECHA_NO_VALIDA",
-                "Solo puedes registrar asistencia facial "
-                "en clases correspondientes al día de hoy."
-            )
-
-        sesion = SesionAsistenciaFacial.objects.filter(
-            clase=clase
-        ).select_related(
-            "clase"
-        ).first()
-
-        if sesion is None or not sesion.vigente:
-
-            return respuesta_no_disponible(
-                "SESION_NO_DISPONIBLE",
-                "La sesión de reconocimiento facial "
-                "no está habilitada o no se encuentra vigente."
-            )
-
         reservas = list(
             Reserva.objects.filter(
                 clase=clase,
@@ -155,26 +139,76 @@ class DisponibilidadAsistenciaFacialView(APIView):
             )
         )
 
-        if not reservas:
-
-            return respuesta_no_disponible(
-                "SIN_RESERVAS",
-                "No hay socios con reservas confirmadas "
-                "para esta clase."
-            )
-
         reservas_pendientes = [
             reserva
             for reserva in reservas
             if puede_registrar_asistencia_facial(reserva)
         ]
 
+        total_inscritos = len(reservas)
+
+        total_registrados = sum(
+            reserva.asistencia == Reserva.Asistencia.ASISTIO
+            for reserva in reservas
+        )
+
+        total_pendientes = len(reservas_pendientes)
+
+        totales = {
+            "clase_id": clase.id,
+            "total_inscritos": total_inscritos,
+            "total_registrados": total_registrados,
+            "total_pendientes": total_pendientes,
+        }
+
+        if not clase.activa:
+
+            return respuesta_no_disponible(
+                "CLASE_INACTIVA",
+                "La clase seleccionada no está activa.",
+                **totales
+            )
+
+        if clase.fecha != timezone.localdate():
+
+            return respuesta_no_disponible(
+                "FECHA_NO_VALIDA",
+                "Solo puedes registrar asistencia facial "
+                "en clases correspondientes al día de hoy.",
+                **totales
+            )
+
+        sesion = SesionAsistenciaFacial.objects.filter(
+            clase=clase
+        ).select_related(
+            "clase"
+        ).first()
+
+        if sesion is None or not sesion.vigente:
+
+            return respuesta_no_disponible(
+                "SESION_NO_DISPONIBLE",
+                "La sesión de reconocimiento facial "
+                "no está habilitada o no se encuentra vigente.",
+                **totales
+            )
+
+        if not reservas:
+
+            return respuesta_no_disponible(
+                "SIN_RESERVAS",
+                "No hay socios con reservas confirmadas "
+                "para esta clase.",
+                **totales
+            )
+
         if not reservas_pendientes:
 
             return respuesta_no_disponible(
                 "ASISTENCIA_RESUELTA",
                 "No quedan asistencias pendientes "
-                "para esta clase."
+                "para esta clase.",
+                **totales
             )
 
         registros = {
@@ -237,7 +271,8 @@ class DisponibilidadAsistenciaFacialView(APIView):
                 "SIN_SOCIOS_HABILITADOS",
                 "No hay socios pendientes con "
                 "reconocimiento facial habilitado. "
-                "Puedes utilizar el registro mediante QR."
+                "Puedes utilizar el registro mediante QR.",
+                **totales
             )
 
         return Response(
@@ -248,13 +283,7 @@ class DisponibilidadAsistenciaFacialView(APIView):
                     "Hay socios disponibles para "
                     "el reconocimiento facial."
                 ),
-                "clase_id": clase.id,
-                "total_inscritos": len(reservas),
-                "total_registrados": sum(
-                    reserva.asistencia == Reserva.Asistencia.ASISTIO
-                    for reserva in reservas
-                ),
-                "total_pendientes": len(reservas_pendientes),
+                **totales,
                 "total_disponibles": len(reservas_disponibles),
                 "reservas": reservas_disponibles,
             },
