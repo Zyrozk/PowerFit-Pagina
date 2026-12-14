@@ -1,8 +1,9 @@
-
 import { useEffect, useRef, useState } from "react";
 import API_URL, { apiFetch } from "../services/api";
 
 const ENDPOINT = `${API_URL}/usuarios/enrolamiento-facial/`;
+
+const PRUEBA_VIDA_HABILITADA = false;
 
 const esperar = (ms) =>
   new Promise((resolve) => setTimeout(resolve, ms));
@@ -248,6 +249,7 @@ function CamaraFacial({
 
   const iniciarPruebaVida = async () => {
     if (
+      !PRUEBA_VIDA_HABILITADA ||
       pruebaActiva ||
       guardando ||
       !camaraActiva
@@ -407,10 +409,21 @@ function CamaraFacial({
 
   const capturarRostro = async () => {
     if (
-      !pruebaCapturada ||
-      !desafio ||
-      fotogramas.length < 5 ||
-      cargando
+      cargando ||
+      guardando ||
+      !camaraActiva ||
+      pruebaActiva
+    ) {
+      return;
+    }
+
+    if (
+      PRUEBA_VIDA_HABILITADA &&
+      (
+        !pruebaCapturada ||
+        !desafio ||
+        fotogramas.length < 5
+      )
     ) {
       setError(
         "Primero debes completar los movimientos de la prueba de vida."
@@ -471,11 +484,20 @@ function CamaraFacial({
       return;
     }
 
+    if (!archivoFotografia) {
+      setError(
+        "Debes capturar la fotografía del rostro."
+      );
+      return;
+    }
+
     if (
-      !archivoFotografia ||
-      !desafio?.token_desafio ||
-      !pruebaCapturada ||
-      fotogramas.length < 5
+      PRUEBA_VIDA_HABILITADA &&
+      (
+        !desafio?.token_desafio ||
+        !pruebaCapturada ||
+        fotogramas.length < 5
+      )
     ) {
       setError(
         "Debes completar la prueba de vida y capturar la fotografía."
@@ -499,17 +521,19 @@ function CamaraFacial({
         archivoFotografia
       );
 
-      formulario.append(
-        "token_desafio",
-        desafio.token_desafio
-      );
-
-      fotogramas.forEach((fotograma) => {
+      if (PRUEBA_VIDA_HABILITADA) {
         formulario.append(
-          "fotogramas",
-          fotograma
+          "token_desafio",
+          desafio.token_desafio
         );
-      });
+
+        fotogramas.forEach((fotograma) => {
+          formulario.append(
+            "fotogramas",
+            fotograma
+          );
+        });
+      }
 
       const respuesta = await apiFetch(
         ENDPOINT,
@@ -536,7 +560,9 @@ function CamaraFacial({
           [
             datos.error ||
               datos.detail ||
-              "No se pudo validar la prueba de vida.",
+              (PRUEBA_VIDA_HABILITADA
+                ? "No se pudo validar la prueba de vida."
+                : "No se pudo validar el rostro capturado."),
             motivos,
           ].filter(Boolean).join(" ")
         );
@@ -615,7 +641,9 @@ function CamaraFacial({
             <h3>Reconocimiento facial activo</h3>
 
             <p>
-              La prueba de vida fue validada correctamente.
+              {PRUEBA_VIDA_HABILITADA
+                ? "La prueba de vida fue validada correctamente."
+                : "El rostro del socio fue procesado correctamente."}
             </p>
 
             <p>
@@ -709,7 +737,8 @@ function CamaraFacial({
           </p>
         )}
 
-        {(pruebaActiva || pruebaCapturada) &&
+        {PRUEBA_VIDA_HABILITADA &&
+          (pruebaActiva || pruebaCapturada) &&
           !fotografia && (
             <div
               className="prueba-vida-panel"
@@ -783,9 +812,9 @@ function CamaraFacial({
               </p>
 
               <p>
-                El servidor verificará los movimientos
-                realizados y su coincidencia con la
-                fotografía final.
+                {PRUEBA_VIDA_HABILITADA
+                  ? "El servidor verificará los movimientos realizados y su coincidencia con la fotografía final."
+                  : "Verifica presencialmente la identidad del socio antes de confirmar el registro facial."}
               </p>
             </>
           ) : (
@@ -817,9 +846,9 @@ function CamaraFacial({
               </p>
 
               <p>
-                Sigue cada instrucción y mantén la
-                posición hasta que aparezca el
-                siguiente movimiento.
+                {PRUEBA_VIDA_HABILITADA
+                  ? "Sigue cada instrucción y mantén la posición hasta que aparezca el siguiente movimiento."
+                  : "Mira directamente a la cámara, mantén ambos ojos abiertos y permanece inmóvil durante la captura."}
               </p>
             </>
           )}
@@ -838,25 +867,26 @@ function CamaraFacial({
             </button>
           )}
 
-          {camaraActiva &&
+          {PRUEBA_VIDA_HABILITADA &&
+            camaraActiva &&
             !pruebaActiva &&
             !pruebaCapturada && (
               <button
                 className="opcion-boton"
                 onClick={iniciarPruebaVida}
-                disabled={cargando}
+                disabled={cargando || guardando}
               >
                 Iniciar prueba de vida
               </button>
             )}
 
           {camaraActiva &&
-            pruebaCapturada &&
-            !pruebaActiva && (
+            !pruebaActiva &&
+            (!PRUEBA_VIDA_HABILITADA || pruebaCapturada) && (
               <button
                 className="opcion-boton"
                 onClick={capturarRostro}
-                disabled={cargando}
+                disabled={cargando || guardando}
               >
                 {cargando
                   ? "Capturando..."
@@ -870,7 +900,7 @@ function CamaraFacial({
               onClick={cancelarPrueba}
               disabled={guardando || cargando}
             >
-              {pruebaActiva
+              {PRUEBA_VIDA_HABILITADA && pruebaActiva
                 ? "Cancelar prueba de vida"
                 : "Desactivar cámara"}
             </button>
@@ -883,7 +913,9 @@ function CamaraFacial({
                 onClick={repetirFotografia}
                 disabled={guardando}
               >
-                Repetir proceso
+                {PRUEBA_VIDA_HABILITADA
+                  ? "Repetir proceso"
+                  : "Repetir fotografía"}
               </button>
 
               <button
@@ -892,11 +924,13 @@ function CamaraFacial({
                 disabled={
                   guardando ||
                   !archivoFotografia ||
-                  !pruebaCapturada
+                  (PRUEBA_VIDA_HABILITADA && !pruebaCapturada)
                 }
               >
                 {guardando
-                  ? "Validando prueba de vida..."
+                  ? PRUEBA_VIDA_HABILITADA
+                    ? "Validando prueba de vida..."
+                    : "Validando rostro..."
                   : "Confirmar y guardar"}
               </button>
             </>

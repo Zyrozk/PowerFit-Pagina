@@ -158,3 +158,5 @@ PASSWORD_RESET_URL = os.getenv(
     "PASSWORD_RESET_URL",
     "http://localhost:8000/api/usuarios/restablecer-contrasena/"
 )
+
+ENROLAMIENTO_PRUEBA_VIDA_OBLIGATORIA = False

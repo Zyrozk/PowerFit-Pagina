@@ -186,7 +186,7 @@ class DesafioFacialTest(TestCase):
 
         self.assertLessEqual(
             respuesta.data["duracion_segundos"],
-            60
+            120
         )
 
     def test_desafio_expirado_no_vigente(self):

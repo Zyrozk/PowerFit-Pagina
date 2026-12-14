@@ -40,6 +40,8 @@ from .servicios_enrolamiento_facial import (
     validar_prueba_vida_enrolamiento,
 )
 
+from django.conf import settings
+
 
 Usuario = get_user_model()
 
@@ -551,7 +553,21 @@ class EnrolamientoFacialView(APIView):
         )
 
     def post(self, request):
+        prueba_vida_obligatoria = getattr(
+            settings,
+            "ENROLAMIENTO_PRUEBA_VIDA_OBLIGATORIA",
+            True,
+        )
+
         if request.data.get("accion") == "generar_desafio":
+            if not prueba_vida_obligatoria:
+                return Response(
+                    {
+                        "error": "La prueba de vida del enrolamiento está desactivada temporalmente."
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
             return self.generar_desafio(request)
 
         socio_id = request.data.get("socio_id")
@@ -614,16 +630,20 @@ class EnrolamientoFacialView(APIView):
 
 
         try:
-            resultado_prueba = validar_prueba_vida_enrolamiento(
-                token=token_desafio,
-                socio_id=socio.id,
-                duena_id=request.user.id,
-                fecha_consentimiento=registro.fecha_confirmacion_socio,
-                fotogramas=fotogramas,
-                imagen_final=imagen,
-            )
+            if prueba_vida_obligatoria:
+                resultado_prueba = validar_prueba_vida_enrolamiento(
+                    token=token_desafio,
+                    socio_id=socio.id,
+                    duena_id=request.user.id,
+                    fecha_consentimiento=registro.fecha_confirmacion_socio,
+                    fotogramas=fotogramas,
+                    imagen_final=imagen,
+                )
 
-            vector = resultado_prueba["vector_facial"]
+                vector = resultado_prueba["vector_facial"]
+
+            else:
+                vector = generar_vector_facial(imagen)
 
             datos_biometricos = serializar_vector_facial(
                 vector
@@ -678,19 +698,20 @@ class EnrolamientoFacialView(APIView):
                     )
 
 
-                try:
-                    consumir_desafio_enrolamiento(
-                        token=token_desafio,
-                        socio_id=socio_actual.id,
-                        duena_id=request.user.id,
-                        fecha_consentimiento=registro_actual.fecha_confirmacion_socio,
-                    )
+                if prueba_vida_obligatoria:
+                    try:
+                        consumir_desafio_enrolamiento(
+                            token=token_desafio,
+                            socio_id=socio_actual.id,
+                            duena_id=request.user.id,
+                            fecha_consentimiento=registro_actual.fecha_confirmacion_socio,
+                        )
 
-                except ValueError as error:
-                    return Response(
-                        {"error": str(error)},
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
+                    except ValueError as error:
+                        return Response(
+                            {"error": str(error)},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
 
                 registro_actual = (
                     guardar_datos_faciales_cifrados(

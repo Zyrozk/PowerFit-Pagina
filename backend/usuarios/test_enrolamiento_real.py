@@ -34,6 +34,9 @@ Usuario = get_user_model()
 @override_settings(
     POWERFIT_FERNET_KEY=Fernet.generate_key().decode("utf-8")
 )
+
+@override_settings(ENROLAMIENTO_PRUEBA_VIDA_OBLIGATORIA=True)
+
 class PruebaEnrolamientoReal(TestCase):
 
     def setUp(self):

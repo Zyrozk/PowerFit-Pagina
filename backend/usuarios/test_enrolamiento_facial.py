@@ -22,7 +22,8 @@ Usuario = get_user_model()
 
 
 @override_settings(
-    POWERFIT_FERNET_KEY=Fernet.generate_key().decode("utf-8")
+    POWERFIT_FERNET_KEY=Fernet.generate_key().decode("utf-8"),
+    ENROLAMIENTO_PRUEBA_VIDA_OBLIGATORIA=True,
 )
 class PruebasEnrolamientoFacial(TestCase):
 
@@ -903,3 +904,82 @@ class PruebasEnrolamientoFacial(TestCase):
             DesafioEnrolamientoUtilizado.objects.count(),
             0,
         )
+
+    @override_settings(ENROLAMIENTO_PRUEBA_VIDA_OBLIGATORIA=False)
+    @patch("usuarios.views.generar_vector_facial")
+    def test_enrolamiento_sin_prueba_vida(self, generar_vector):
+        registro = self.crear_consentimiento()
+
+        generar_vector.return_value = np.zeros(128)
+
+        respuesta = self.enrolar(
+            usuario=self.duena,
+            socio_id=self.socio.id,
+            imagen=self.crear_imagen_prueba(),
+        )
+
+        self.assertEqual(respuesta.status_code, 201)
+
+        registro.refresh_from_db()
+        self.socio.refresh_from_db()
+
+        self.assertTrue(registro.activo)
+        self.assertTrue(
+            self.socio.reconocimiento_facial_habilitado
+        )
+
+        generar_vector.assert_called_once()
+
+    @override_settings(ENROLAMIENTO_PRUEBA_VIDA_OBLIGATORIA=False)
+    def test_sin_prueba_vida_requiere_consentimiento(self):
+        respuesta = self.enrolar(
+            usuario=self.duena,
+            socio_id=self.socio.id,
+            imagen=self.crear_imagen_prueba(),
+        )
+
+        self.assertEqual(respuesta.status_code, 400)
+
+    @override_settings(ENROLAMIENTO_PRUEBA_VIDA_OBLIGATORIA=False)
+    def test_sin_prueba_vida_coach_no_puede_enrolar(self):
+        self.crear_consentimiento()
+
+        respuesta = self.enrolar(
+            usuario=self.coach,
+            socio_id=self.socio.id,
+            imagen=self.crear_imagen_prueba(),
+        )
+
+        self.assertEqual(respuesta.status_code, 403)
+
+    @override_settings(ENROLAMIENTO_PRUEBA_VIDA_OBLIGATORIA=False)
+    @patch("usuarios.views.generar_vector_facial")
+    def test_sin_prueba_vida_imagen_invalida(self, generar_vector):
+        registro = self.crear_consentimiento()
+
+        generar_vector.side_effect = ValueError(
+            "No se detectó un rostro válido."
+        )
+
+        respuesta = self.enrolar(
+            usuario=self.duena,
+            socio_id=self.socio.id,
+            imagen=self.crear_imagen_prueba(),
+        )
+
+        self.assertEqual(respuesta.status_code, 400)
+
+        registro.refresh_from_db()
+
+        self.assertFalse(registro.activo)
+
+    @override_settings(ENROLAMIENTO_PRUEBA_VIDA_OBLIGATORIA=False)
+    def test_generar_desafio_temporalmente_desactivado(self):
+        self.crear_consentimiento()
+
+        respuesta = self.generar_desafio(
+            self.duena,
+            self.socio.id,
+        )
+
+        self.assertEqual(respuesta.status_code, 400)

@@ -31,7 +31,7 @@ from .servicios_reasistencia import (
 )
 
 
-DURACION_DESAFIO_SEGUNDOS = 60
+DURACION_DESAFIO_SEGUNDOS = 120
 
 
 class DesafioFacialThrottle(UserRateThrottle):
