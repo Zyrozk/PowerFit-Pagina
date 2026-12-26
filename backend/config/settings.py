@@ -32,6 +32,7 @@ INSTALLED_APPS = [
     'clases',
     'membresias',
     'notificaciones.apps.NotificacionesConfig',
+    'noticias',
 ]
 
 MIDDLEWARE = [
