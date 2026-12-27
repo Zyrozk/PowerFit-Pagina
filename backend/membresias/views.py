@@ -1,20 +1,59 @@
-
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
+from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from django.utils import timezone
+
 from rest_framework import generics, permissions, status
-from rest_framework.exceptions import ValidationError, PermissionDenied, NotFound
+from rest_framework.exceptions import (
+    ValidationError,
+    PermissionDenied,
+    NotFound,
+)
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
+from rest_framework.parsers import (
+    MultiPartParser,
+    FormParser,
+    JSONParser,
+)
+
 from PIL import Image, UnidentifiedImageError
 
-from clases.models import Clase
-from pagos.models import Pago
-from .models import (Membresia, Reserva, PlanMembresia, ConfiguracionPrecio, sumar_mes)
-from .serializers import MembresiaSerializer, ReservaSerializer
+from clases.models import Clase, CategoriaClase
+from pagos.models import AsistenteExterno, Pago, PagoDetalle
+from pagos.services import (
+    agregar_bebidas_al_pago,
+    cambiar_estado_pago_producto,
+    parsear_bebidas,
+    validar_importes_compra,
+)
+
+from .models import (
+    Membresia,
+    Reserva,
+    PlanMembresia,
+    CreditoClaseParticular,
+    sumar_mes,
+)
+
+from .serializers import (
+    MembresiaSerializer,
+    ReservaSerializer,
+)
+
+from .servicios_precios import (
+    obtener_configuracion_particular,
+    validar_precio_esperado,
+)
+from .servicios_creditos import (
+    crear_credito_si_corresponde,
+    devolver_credito_por_reserva,
+    consumir_credito_por_asistencia,
+)
+from .servicios_horarios import puede_cancelar_hasta, puede_registrar_asistencia
+
 from notificaciones.services import (
     notificar_solicitud_membresia,
     notificar_reserva_particular,
@@ -24,17 +63,26 @@ from notificaciones.services import (
 
 
 class SoloDuena(permissions.BasePermission):
+
     def has_permission(self, request, view):
-        return request.user.is_authenticated and request.user.rol == "DUENA"
+        return (
+            request.user.is_authenticated
+            and request.user.rol == "DUENA"
+        )
 
 
 def verificar_socio(user):
+
     if user.rol != "SOCIO":
-        raise PermissionDenied("Esta acción está disponible solo para socios.")
+        raise PermissionDenied(
+            "Esta acción está disponible solo para socios."
+        )
 
 
 def validar_resolucion_pago(pago, decision, datos, archivos):
+
     if decision == "RECHAZAR":
+
         motivo = datos.get("motivo_rechazo", "")
 
         if not isinstance(motivo, str):
@@ -51,7 +99,9 @@ def validar_resolucion_pago(pago, decision, datos, archivos):
 
         if len(motivo) > 1000:
             raise ValidationError({
-                "motivo_rechazo": "El motivo no puede superar los 1000 caracteres."
+                "motivo_rechazo": (
+                    "El motivo no puede superar los 1000 caracteres."
+                )
             })
 
         return None, motivo
@@ -62,9 +112,12 @@ def validar_resolucion_pago(pago, decision, datos, archivos):
         })
 
     if pago.metodo_pago == Pago.MetodoPago.TRANSFERENCIA:
+
         if not pago.comprobante:
             raise ValidationError({
-                "comprobante": "El pago no tiene comprobante de transferencia."
+                "comprobante": (
+                    "El pago no tiene comprobante de transferencia."
+                )
             })
 
         return None, ""
@@ -83,7 +136,13 @@ def validar_resolucion_pago(pago, decision, datos, archivos):
 
     extension = Path(boleta.name).suffix.lower()
 
-    if extension not in (".jpg", ".jpeg", ".png", ".webp", ".pdf"):
+    if extension not in (
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".webp",
+        ".pdf"
+    ):
         raise ValidationError({
             "boleta": "Solo se permiten archivos JPG, PNG, WEBP o PDF."
         })
@@ -91,22 +150,36 @@ def validar_resolucion_pago(pago, decision, datos, archivos):
     boleta.seek(0)
 
     if extension == ".pdf":
+
         if boleta.read(5) != b"%PDF-":
             raise ValidationError({
                 "boleta": "El archivo no parece ser un PDF válido."
             })
+
     else:
+
         try:
+
             with Image.open(boleta) as imagen:
+
                 formato = imagen.format
+
                 imagen.verify()
 
-            if formato not in ("JPEG", "PNG", "WEBP"):
+            if formato not in (
+                "JPEG",
+                "PNG",
+                "WEBP"
+            ):
                 raise ValidationError({
                     "boleta": "El formato de imagen no es válido."
                 })
 
-        except (UnidentifiedImageError, OSError, ValueError):
+        except (
+            UnidentifiedImageError,
+            OSError,
+            ValueError
+        ):
             raise ValidationError({
                 "boleta": "La imagen no es válida."
             })
@@ -115,7 +188,9 @@ def validar_resolucion_pago(pago, decision, datos, archivos):
 
     return boleta, ""
 
+
 def validar_identificador(valor, campo):
+
     if (
         isinstance(valor, bool)
         or not isinstance(valor, (str, int))
@@ -130,44 +205,71 @@ def validar_identificador(valor, campo):
 
     return int(valor)
 
+
 def validar_clase(clase):
+
     inicio = timezone.make_aware(
-        datetime.combine(clase.fecha, clase.hora_inicio),
+        datetime.combine(
+            clase.fecha,
+            clase.hora_inicio
+        ),
         timezone.get_current_timezone()
     )
 
-    if not clase.activa or inicio <= timezone.now():
-        raise ValidationError("La clase ya comenzó o no está disponible.")
+    ahora = timezone.now()
+    limite = inicio + timedelta(minutes=20)
+    if not clase.activa or ahora > limite:
+        raise ValidationError(
+            "El plazo de reserva terminó: solo se puede reservar "
+            "hasta 20 minutos después del inicio."
+        )
 
-    if Reserva.objects.filter(
+    inscritos = Reserva.objects.filter(
         clase=clase,
         estado__in=[
             Reserva.Estado.CONFIRMADA,
             Reserva.Estado.PENDIENTE
         ]
-    ).count() >= clase.cupos:
-        raise ValidationError("No quedan cupos disponibles.")
+    ).count()
+    inscritos += AsistenteExterno.objects.filter(
+        clase=clase,
+        pago__estado__in=[
+            Pago.EstadoPago.PENDIENTE,
+            Pago.EstadoPago.APROBADO,
+        ],
+        estado_registro=AsistenteExterno.EstadoRegistro.ACTIVO,
+    ).count()
 
+    if inscritos >= clase.cupos:
+
+        raise ValidationError(
+            "No quedan cupos disponibles."
+        )
 
 
 class PlanesView(APIView):
-    permission_classes = [permissions.IsAuthenticated]
+
+    permission_classes = [
+        permissions.IsAuthenticated
+    ]
 
     def get(self, request):
+
         planes = [
             {
                 "codigo": plan.codigo,
                 "nombre": plan.nombre,
                 "clases": plan.clases,
-                "precio_clp": plan.precio_clp
+                "precio_clp": plan.precio_clp,
+                "categoria": plan.categoria,
             }
-            for plan in PlanMembresia.objects.all().order_by("id")
+            for plan in
+            PlanMembresia.objects.all().order_by("id")
         ]
 
-        precio_particular, _ = (
-            ConfiguracionPrecio.objects.get_or_create(
-                clave="CLASE_PARTICULAR",
-                defaults={"precio_clp": 3500}
+        precio_particular = (
+            obtener_configuracion_particular(
+                CategoriaClase.DIRIGIDA
             )
         )
 
@@ -175,45 +277,68 @@ class PlanesView(APIView):
             "codigo": "CLASE_PARTICULAR",
             "nombre": "Clase particular",
             "clases": 1,
-            "precio_clp": precio_particular.precio_clp
+            "precio_clp": precio_particular.precio_clp,
+            "categoria": CategoriaClase.DIRIGIDA,
         })
 
         return Response(planes)
 
 
 class MembresiasView(generics.ListAPIView):
-    permission_classes = [permissions.IsAuthenticated]
+
+    permission_classes = [
+        permissions.IsAuthenticated
+    ]
+
     serializer_class = MembresiaSerializer
 
     def get_queryset(self):
+
         qs = Membresia.objects.select_related(
-            "socio", "pago"
+            "socio",
+            "pago"
         ).order_by("-fecha_solicitud")
 
         if self.request.user.rol == "DUENA":
             return qs
 
         if self.request.user.rol == "SOCIO":
-            return qs.filter(socio=self.request.user)
+            return qs.filter(
+                socio=self.request.user
+            )
 
         return qs.none()
 
 
 class ComprarPlanView(APIView):
-    permission_classes = [permissions.IsAuthenticated]
-    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    permission_classes = [
+        permissions.IsAuthenticated
+    ]
+
+    parser_classes = [
+        MultiPartParser,
+        FormParser,
+        JSONParser
+    ]
 
     def post(self, request):
+
         verificar_socio(request.user)
 
         plan = request.data.get("plan")
-        metodo = request.data.get("metodo_pago")
-        comprobante = request.FILES.get("comprobante")
 
-        
-        if not PlanMembresia.objects.filter(
-            codigo=plan
-        ).exists():
+        metodo = request.data.get("metodo_pago")
+
+        comprobante = request.FILES.get(
+            "comprobante"
+        )
+
+        if (
+            not isinstance(plan, str)
+            or not plan.strip()
+            or len(plan) > 50
+        ):
             raise ValidationError({
                 "plan": "Plan inválido."
             })
@@ -224,63 +349,120 @@ class ComprarPlanView(APIView):
             })
 
         if metodo == Pago.MetodoPago.TRANSFERENCIA:
+
             if comprobante is None:
                 raise ValidationError({
-                    "comprobante": "Debes adjuntar una imagen del comprobante de transferencia."
+                    "comprobante": (
+                        "Debes adjuntar una imagen del "
+                        "comprobante de transferencia."
+                    )
                 })
 
             if comprobante.size > 10 * 1024 * 1024:
                 raise ValidationError({
-                    "comprobante": "La imagen no puede superar los 10 MB."
+                    "comprobante": (
+                        "La imagen no puede superar los 10 MB."
+                    )
                 })
 
             try:
+
                 comprobante.seek(0)
 
                 with Image.open(comprobante) as imagen:
+
                     formato = imagen.format
+
                     imagen.verify()
 
-                if formato not in ("JPEG", "PNG", "WEBP"):
+                if formato not in (
+                    "JPEG",
+                    "PNG",
+                    "WEBP"
+                ):
                     raise ValidationError({
-                        "comprobante": "Solo se permiten imágenes JPG, PNG o WEBP."
+                        "comprobante": (
+                            "Solo se permiten imágenes JPG, PNG o WEBP."
+                        )
                     })
 
                 comprobante.seek(0)
 
-            except (UnidentifiedImageError, OSError, ValueError):
+            except (
+                UnidentifiedImageError,
+                OSError,
+                ValueError
+            ):
                 raise ValidationError({
-                    "comprobante": "El archivo no es una imagen válida."
+                    "comprobante": (
+                        "El archivo no es una imagen válida."
+                    )
                 })
 
         elif comprobante is not None:
-            raise ValidationError({
-                "comprobante": "Solo debes adjuntar comprobante si pagas por transferencia."
-            })
 
-        if Membresia.objects.filter(
-            socio=request.user,
-            estado=Membresia.Estado.PENDIENTE
-        ).exists():
             raise ValidationError({
-                "membresia": "Ya tienes una solicitud de membresía pendiente. Debes esperar a que sea aprobada o rechazada."
-            })
-
-        if Membresia.objects.filter(
-            socio=request.user,
-            estado=Membresia.Estado.ACTIVA,
-            fecha_vencimiento__gt=timezone.localdate()
-        ).exists():
-            raise ValidationError({
-                "membresia": "Ya tienes una membresía activa. Podrás comprar otra cuando finalice su vigencia."
+                "comprobante": (
+                    "Solo debes adjuntar comprobante "
+                    "si pagas por transferencia."
+                )
             })
 
         with transaction.atomic():
-            
-            plan_configurado = (
-                PlanMembresia.objects
-                .select_for_update()
-                .get(codigo=plan)
+
+            Usuario = get_user_model()
+
+            Usuario.objects.select_for_update().get(
+                pk=request.user.pk
+            )
+
+            try:
+
+                plan_configurado = (
+                    PlanMembresia.objects
+                    .select_for_update()
+                    .get(codigo=plan)
+                )
+
+            except PlanMembresia.DoesNotExist:
+
+                raise ValidationError({
+                    "plan": "Plan inválido."
+                })
+
+            categoria = plan_configurado.categoria
+
+            if Membresia.objects.filter(
+                socio=request.user,
+                categoria=categoria,
+                estado=Membresia.Estado.PENDIENTE
+            ).exists():
+
+                raise ValidationError({
+                    "membresia": (
+                        "Ya tienes una solicitud pendiente "
+                        "para esta categoría."
+                    )
+                })
+
+            if Membresia.objects.filter(
+                socio=request.user,
+                categoria=categoria,
+                estado=Membresia.Estado.ACTIVA,
+                fecha_vencimiento__gt=timezone.localdate()
+            ).exists():
+
+                raise ValidationError({
+                    "membresia": (
+                        "Ya tienes una membresía activa "
+                        "para esta categoría."
+                    )
+                })
+
+            validar_precio_esperado(
+                request.data,
+                plan_configurado.precio_clp,
+                categoria
             )
 
             pago = Pago.objects.create(
@@ -297,12 +479,14 @@ class ComprarPlanView(APIView):
                 pago=pago,
                 plan=plan_configurado.codigo,
                 nombre_plan=plan_configurado.nombre,
+                categoria=plan_configurado.categoria,
                 clases_totales=plan_configurado.clases,
                 clases_restantes=plan_configurado.clases
             )
 
-
-            notificar_solicitud_membresia(membresia)
+            notificar_solicitud_membresia(
+                membresia
+            )
 
         return Response(
             MembresiaSerializer(membresia).data,
@@ -311,29 +495,48 @@ class ComprarPlanView(APIView):
 
 
 class ResolverMembresiaView(APIView):
-    permission_classes = [SoloDuena]
-    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    permission_classes = [
+        SoloDuena
+    ]
+
+    parser_classes = [
+        MultiPartParser,
+        FormParser,
+        JSONParser
+    ]
 
     def post(self, request, pk):
+
         decision = request.data.get("decision")
 
-        if decision not in ("APROBAR", "RECHAZAR"):
+        if decision not in (
+            "APROBAR",
+            "RECHAZAR"
+        ):
             raise ValidationError({
                 "decision": "Usa APROBAR o RECHAZAR."
             })
 
         with transaction.atomic():
+
             try:
+
                 membresia = (
                     Membresia.objects
                     .select_for_update()
                     .select_related("pago")
                     .get(pk=pk)
                 )
+
             except Membresia.DoesNotExist:
-                raise NotFound("Membresía no encontrada.")
+
+                raise NotFound(
+                    "Membresía no encontrada."
+                )
 
             if membresia.estado != Membresia.Estado.PENDIENTE:
+
                 raise ValidationError(
                     "La membresía ya fue resuelta."
                 )
@@ -345,6 +548,7 @@ class ResolverMembresiaView(APIView):
             )
 
             if pago.estado != Pago.EstadoPago.PENDIENTE:
+
                 raise ValidationError(
                     "El pago ya fue resuelto."
                 )
@@ -357,23 +561,40 @@ class ResolverMembresiaView(APIView):
             )
 
             if decision == "APROBAR":
+
                 ahora = timezone.now()
 
-                membresia.estado = Membresia.Estado.ACTIVA
+                membresia.estado = (
+                    Membresia.Estado.ACTIVA
+                )
+
                 membresia.fecha_aprobacion = ahora
+
                 membresia.fecha_vencimiento = sumar_mes(
                     timezone.localdate(ahora)
                 )
 
-                pago.estado = Pago.EstadoPago.APROBADO
+                pago.estado = (
+                    Pago.EstadoPago.APROBADO
+                )
+
                 pago.motivo_rechazo = ""
 
                 if boleta is not None:
                     pago.boleta = boleta
 
+                crear_credito_si_corresponde(pago, reserva)
+
             else:
-                membresia.estado = Membresia.Estado.RECHAZADA
-                pago.estado = Pago.EstadoPago.RECHAZADO
+
+                membresia.estado = (
+                    Membresia.Estado.RECHAZADA
+                )
+
+                pago.estado = (
+                    Pago.EstadoPago.RECHAZADO
+                )
+
                 pago.motivo_rechazo = motivo
 
             pago.save(
@@ -404,31 +625,54 @@ class ResolverMembresiaView(APIView):
 
 
 class ReservasView(generics.ListAPIView):
-    permission_classes = [permissions.IsAuthenticated]
+
+    permission_classes = [
+        permissions.IsAuthenticated
+    ]
+
     serializer_class = ReservaSerializer
 
     def get_queryset(self):
+
         qs = Reserva.objects.select_related(
-            "clase", "clase__coach", "socio", "membresia"
+            "clase",
+            "clase__coach",
+            "socio",
+            "membresia"
         ).order_by("-fecha_creacion")
 
         if self.request.user.rol == "DUENA":
             return qs
 
         if self.request.user.rol == "SOCIO":
-            return qs.filter(socio=self.request.user)
+
+            return qs.filter(
+                socio=self.request.user
+            )
 
         if self.request.user.rol == "COACH":
-            return qs.filter(clase__coach=self.request.user)
+
+            return qs.filter(
+                clase__coach=self.request.user
+            )
 
         return qs.none()
 
 
 class ReservarClaseView(APIView):
-    permission_classes = [permissions.IsAuthenticated]
-    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    permission_classes = [
+        permissions.IsAuthenticated
+    ]
+
+    parser_classes = [
+        MultiPartParser,
+        FormParser,
+        JSONParser
+    ]
 
     def post(self, request):
+
         verificar_socio(request.user)
 
         clase_id = validar_identificador(
@@ -438,72 +682,79 @@ class ReservarClaseView(APIView):
 
         modalidad = request.data.get("modalidad")
 
-        if modalidad not in ("MEMBRESIA", "PARTICULAR"):
+        if modalidad not in (
+            "MEMBRESIA",
+            "PARTICULAR",
+            "CREDITO",
+        ):
+
             raise ValidationError({
-                "modalidad": "Usa MEMBRESIA o PARTICULAR."
+                "modalidad": "Usa MEMBRESIA, PARTICULAR o CREDITO."
             })
 
-        metodo = None
+        metodo = request.data.get("metodo_pago")
         comprobante = request.FILES.get("comprobante")
+        lineas_bebidas = parsear_bebidas(
+            request.data.get("bebidas", request.data.get("bebidas_json"))
+        )
 
-        if modalidad == "PARTICULAR":
-            metodo = request.data.get("metodo_pago")
+        requiere_pago = modalidad == "PARTICULAR" or bool(lineas_bebidas)
+        if requiere_pago and metodo not in Pago.MetodoPago.values:
+            raise ValidationError({"metodo_pago": "Método de pago inválido."})
+        if not requiere_pago and comprobante is not None:
+            raise ValidationError({
+                "comprobante": "No corresponde adjuntar un comprobante en esta reserva."
+            })
 
-            if metodo not in Pago.MetodoPago.values:
+        if requiere_pago and metodo == Pago.MetodoPago.TRANSFERENCIA:
+            if comprobante is None:
                 raise ValidationError({
-                    "metodo_pago": "Método de pago inválido."
+                    "comprobante": "Debes adjuntar el comprobante de transferencia."
                 })
-
-            if metodo == Pago.MetodoPago.TRANSFERENCIA:
-                if comprobante is None:
-                    raise ValidationError({
-                        "comprobante": "Debes adjuntar el comprobante de transferencia."
-                    })
-
-                if comprobante.size > 10 * 1024 * 1024:
-                    raise ValidationError({
-                        "comprobante": "El comprobante no puede superar los 10 MB."
-                    })
-
-                try:
-                    comprobante.seek(0)
-
-                    with Image.open(comprobante) as imagen:
-                        formato = imagen.format
-                        imagen.verify()
-
-                    if formato not in ("JPEG", "PNG", "WEBP"):
-                        raise ValidationError({
-                            "comprobante": "Solo se permiten imágenes JPG, PNG o WEBP."
-                        })
-
-                    comprobante.seek(0)
-
-                except (UnidentifiedImageError, OSError, ValueError):
-                    raise ValidationError({
-                        "comprobante": "El archivo no es una imagen válida."
-                    })
-
-            elif comprobante is not None:
+            if comprobante.size > 10 * 1024 * 1024:
                 raise ValidationError({
-                    "comprobante": "Solo debes adjuntar un comprobante si pagas por transferencia."
+                    "comprobante": "El comprobante no puede superar los 10 MB."
                 })
-
+            try:
+                comprobante.seek(0)
+                with Image.open(comprobante) as imagen:
+                    formato = imagen.format
+                    imagen.verify()
+                if formato not in ("JPEG", "PNG", "WEBP"):
+                    raise ValidationError({
+                        "comprobante": "Solo se permiten imágenes JPG, PNG o WEBP."
+                    })
+                comprobante.seek(0)
+            except (UnidentifiedImageError, OSError, ValueError):
+                raise ValidationError({
+                    "comprobante": "El archivo no es una imagen válida."
+                })
         elif comprobante is not None:
             raise ValidationError({
-                "comprobante": "No debes adjuntar un comprobante al reservar con membresía."
+                "comprobante": "Solo debes adjuntar comprobante si pagas por transferencia."
             })
 
         try:
+
             with transaction.atomic():
+
                 try:
-                    clase = Clase.objects.select_for_update().get(
-                        pk=clase_id
+
+                    clase = (
+                        Clase.objects
+                        .select_for_update()
+                        .get(pk=clase_id)
                     )
+
                 except Clase.DoesNotExist:
-                    raise NotFound("Clase no encontrada.")
+
+                    raise NotFound(
+                        "Clase no encontrada."
+                    )
 
                 validar_clase(clase)
+
+                categoria_clase = clase.categoria
 
                 if Reserva.objects.filter(
                     socio=request.user,
@@ -513,17 +764,48 @@ class ReservarClaseView(APIView):
                         Reserva.Estado.PENDIENTE
                     ]
                 ).exists():
+
                     raise ValidationError(
                         "Ya tienes una reserva para esta clase."
                     )
 
+                configuracion_precio = None
+                if modalidad == "PARTICULAR":
+                    configuracion_precio = obtener_configuracion_particular(
+                        categoria_clase,
+                        bloquear=True,
+                    )
+
+                validar_importes_compra(
+                    lineas_bebidas,
+                    request.data.get("total_esperado"),
+                    precio_particular=(
+                        configuracion_precio.precio_clp
+                        if configuracion_precio is not None
+                        else None
+                    ),
+                    precio_particular_esperado=request.data.get(
+                        "precio_esperado"
+                    ),
+                    requerir_precio_particular=(
+                        modalidad == "PARTICULAR"
+                        and (
+                            bool(lineas_bebidas)
+                            or categoria_clase == "MUSCULACION"
+                        )
+                    ),
+                )
+
+                pago_bebidas = None
                 if modalidad == "MEMBRESIA":
+
                     membresia_id = validar_identificador(
                         request.data.get("membresia_id"),
                         "membresia_id"
                     )
 
                     try:
+
                         membresia = (
                             Membresia.objects
                             .select_for_update()
@@ -532,22 +814,47 @@ class ReservarClaseView(APIView):
                                 socio=request.user
                             )
                         )
+
                     except Membresia.DoesNotExist:
+
                         raise NotFound(
                             "Membresía no encontrada."
                         )
+
+                    if membresia.categoria != categoria_clase:
+
+                        raise ValidationError({
+                            "membresia": (
+                                "Esta membresía no es compatible "
+                                "con la clase seleccionada."
+                            )
+                        })
 
                     if (
                         not membresia.vigente
                         or membresia.clases_restantes == 0
                     ):
+
                         raise ValidationError(
-                            "La membresía está vencida, pendiente o sin clases disponibles."
+                            "La membresía está vencida, pendiente "
+                            "o sin clases disponibles."
                         )
 
+                    if clase.fecha >= membresia.fecha_vencimiento:
+
+                        raise ValidationError({
+                            "membresia": (
+                                "La fecha de la clase está fuera "
+                                "de la vigencia de tu membresía."
+                            )
+                        })
+
                     membresia.clases_restantes -= 1
+
                     membresia.save(
-                        update_fields=["clases_restantes"]
+                        update_fields=[
+                            "clases_restantes"
+                        ]
                     )
 
                     reserva = Reserva.objects.create(
@@ -556,25 +863,59 @@ class ReservarClaseView(APIView):
                         membresia=membresia
                     )
 
-                else:
-                    configuracion_precio, _ = (
-                        ConfiguracionPrecio.objects.get_or_create(
-                            clave="CLASE_PARTICULAR",
-                            defaults={"precio_clp": 3500}
+                elif modalidad == "CREDITO":
+
+                    credito_id = validar_identificador(
+                        request.data.get("credito_id"),
+                        "credito_id",
+                    )
+
+                    try:
+                        credito = (
+                            CreditoClaseParticular.objects
+                            .select_for_update()
+                            .get(
+                                pk=credito_id,
+                                pago__socio=request.user,
+                                estado=CreditoClaseParticular.Estado.VIGENTE,
+                            )
                         )
+                    except CreditoClaseParticular.DoesNotExist:
+                        raise NotFound("Crédito disponible no encontrado.")
+
+                    if credito.categoria != categoria_clase:
+                        raise ValidationError({
+                            "credito": "El crédito no corresponde a esta categoría."
+                        })
+
+                    if Reserva.objects.filter(
+                        credito_particular=credito,
+                        estado=Reserva.Estado.CONFIRMADA,
+                        asistencia__in=[
+                            Reserva.Asistencia.PENDIENTE,
+                            Reserva.Asistencia.ASISTIO,
+                        ],
+                    ).exists():
+                        raise ValidationError(
+                            "Este crédito ya está utilizado en otra reserva."
+                        )
+
+                    reserva = Reserva.objects.create(
+                        socio=request.user,
+                        clase=clase,
+                        credito_particular=credito,
                     )
 
-                    configuracion_precio = (
-                        ConfiguracionPrecio.objects
-                        .select_for_update()
-                        .get(pk=configuracion_precio.pk)
-                    )
-
+                else:
                     pago = Pago.objects.create(
                         socio=request.user,
-                        tipo_pago=Pago.TipoPago.CLASE_PARTICULAR,
+                        tipo_pago=(
+                            Pago.TipoPago.MIXTO
+                            if lineas_bebidas
+                            else Pago.TipoPago.CLASE_PARTICULAR
+                        ),
                         metodo_pago=metodo,
-                        monto=configuracion_precio.precio_clp,
+                        monto=0,
                         estado=Pago.EstadoPago.PENDIENTE,
                         comprobante=comprobante
                     )
@@ -586,45 +927,107 @@ class ReservarClaseView(APIView):
                         estado=Reserva.Estado.PENDIENTE
                     )
 
-                    notificar_reserva_particular(reserva)
+                    PagoDetalle.objects.create(
+                        pago=pago,
+                        tipo=PagoDetalle.TipoConcepto.CLASE_PARTICULAR,
+                        reserva=reserva,
+                        cantidad=1,
+                        precio_unitario=configuracion_precio.precio_clp,
+                        subtotal=configuracion_precio.precio_clp,
+                        estado_entrega="NO_APLICA",
+                    )
+                    pago.monto = configuracion_precio.precio_clp
+                    pago.monto += agregar_bebidas_al_pago(
+                        pago,
+                        lineas_bebidas,
+                    )
+                    pago.save(update_fields=["monto"])
+
+                    notificar_reserva_particular(
+                        reserva
+                    )
+
+                if modalidad != "PARTICULAR" and lineas_bebidas:
+                    pago_bebidas = Pago.objects.create(
+                        socio=request.user,
+                        tipo_pago=Pago.TipoPago.BEBIDAS,
+                        metodo_pago=metodo,
+                        monto=0,
+                        estado=Pago.EstadoPago.PENDIENTE,
+                        comprobante=comprobante,
+                    )
+                    pago_bebidas.monto = agregar_bebidas_al_pago(
+                        pago_bebidas,
+                        lineas_bebidas,
+                    )
+                    pago_bebidas.save(update_fields=["monto"])
 
         except IntegrityError:
+
             raise ValidationError(
                 "Ya tienes una reserva para esta clase."
             )
 
-        return Response(
-            ReservaSerializer(reserva).data,
-            status=status.HTTP_201_CREATED
-        )
+        datos_reserva = ReservaSerializer(reserva).data
+        if pago_bebidas is not None:
+            datos_reserva["pago_bebidas"] = {
+                "id": pago_bebidas.id,
+                "monto": pago_bebidas.monto,
+                "estado": pago_bebidas.estado,
+            }
+        return Response(datos_reserva, status=status.HTTP_201_CREATED)
 
 
 class ResolverReservaParticularView(APIView):
-    permission_classes = [SoloDuena]
-    parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    permission_classes = [
+        SoloDuena
+    ]
+
+    parser_classes = [
+        MultiPartParser,
+        FormParser,
+        JSONParser
+    ]
 
     def post(self, request, pk):
+
         decision = request.data.get("decision")
 
-        if decision not in ("APROBAR", "RECHAZAR"):
+        if decision not in (
+            "APROBAR",
+            "RECHAZAR"
+        ):
+
             raise ValidationError({
                 "decision": "Usa APROBAR o RECHAZAR."
             })
 
         with transaction.atomic():
+
             try:
+
                 reserva = (
                     Reserva.objects
                     .select_for_update()
                     .select_related("pago")
-                    .get(pk=pk, pago__isnull=False)
+                    .get(
+                        pk=pk,
+                        pago__isnull=False
+                    )
                 )
+
             except Reserva.DoesNotExist:
+
                 raise NotFound(
                     "Reserva particular no encontrada."
                 )
 
-            if reserva.estado != Reserva.Estado.PENDIENTE:
+            if reserva.estado not in (
+                Reserva.Estado.PENDIENTE,
+                Reserva.Estado.CANCELADA,
+            ):
+
                 raise ValidationError(
                     "La reserva ya fue resuelta."
                 )
@@ -636,6 +1039,7 @@ class ResolverReservaParticularView(APIView):
             )
 
             if pago.estado != Pago.EstadoPago.PENDIENTE:
+
                 raise ValidationError(
                     "El pago ya fue resuelto."
                 )
@@ -647,29 +1051,20 @@ class ResolverReservaParticularView(APIView):
                 request.FILES
             )
 
+            if boleta is not None:
+                pago.boleta = boleta
+            cambiar_estado_pago_producto(pago, decision, motivo)
+
             if decision == "APROBAR":
-                pago.estado = Pago.EstadoPago.APROBADO
-                pago.motivo_rechazo = ""
-                reserva.estado = Reserva.Estado.CONFIRMADA
-
-                if boleta is not None:
-                    pago.boleta = boleta
-
+                if reserva.estado != Reserva.Estado.CANCELADA:
+                    reserva.estado = Reserva.Estado.CONFIRMADA
             else:
-                pago.estado = Pago.EstadoPago.RECHAZADO
-                pago.motivo_rechazo = motivo
                 reserva.estado = Reserva.Estado.CANCELADA
 
-            pago.save(
-                update_fields=[
-                    "estado",
-                    "boleta",
-                    "motivo_rechazo"
-                ]
-            )
-
             reserva.save(
-                update_fields=["estado"]
+                update_fields=[
+                    "estado"
+                ]
             )
 
             notificar_resultado_reserva_particular(
@@ -683,13 +1078,121 @@ class ResolverReservaParticularView(APIView):
         )
 
 
-class RegistrarAsistenciaView(APIView):
+class CancelarReservaView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request, pk):
-        if request.user.rol not in ("DUENA", "COACH"):
+        verificar_socio(request.user)
+
+        with transaction.atomic():
+            reserva = (
+                Reserva.objects
+                .select_for_update()
+                .select_related("clase", "membresia", "pago", "credito_particular")
+                .get(pk=pk)
+            )
+
+            if reserva.socio_id != request.user.pk:
+                raise PermissionDenied("No puedes cancelar una reserva de otro socio.")
+            if reserva.estado == Reserva.Estado.CANCELADA:
+                raise ValidationError("Esta reserva ya fue cancelada.")
+            if reserva.asistencia == Reserva.Asistencia.ASISTIO:
+                raise ValidationError("No puedes cancelar una reserva con asistencia registrada.")
+            if reserva.estado not in (
+                Reserva.Estado.CONFIRMADA,
+                Reserva.Estado.PENDIENTE,
+            ):
+                raise ValidationError("Esta reserva no puede cancelarse.")
+            if not puede_cancelar_hasta(reserva.clase):
+                raise ValidationError(
+                    "Solo puedes cancelar hasta 10 minutos después del inicio."
+                )
+
+            reserva.estado = Reserva.Estado.CANCELADA
+            reserva.fecha_cancelacion_socio = timezone.now()
+
+            if reserva.membresia_id and not reserva.clase_devuelta:
+                membresia = (
+                    Membresia.objects.select_for_update().get(pk=reserva.membresia_id)
+                )
+                if (
+                    membresia.clases_restantes < membresia.clases_totales
+                    and membresia.fecha_vencimiento
+                    and reserva.clase.fecha < membresia.fecha_vencimiento
+                ):
+                    membresia.clases_restantes += 1
+                    membresia.save(update_fields=["clases_restantes"])
+                    reserva.clase_devuelta = True
+
+            devolver_credito_por_reserva(reserva)
+
+            if (
+                reserva.pago_id
+                and reserva.pago.estado == Pago.EstadoPago.APROBADO
+            ):
+                crear_credito_si_corresponde(reserva.pago, reserva)
+
+            reserva.save(update_fields=[
+                "estado",
+                "fecha_cancelacion_socio",
+                "clase_devuelta",
+            ])
+
+        return Response(
+            {
+                "codigo": "RESERVA_CANCELADA",
+                "mensaje": "Reserva cancelada correctamente.",
+                "reserva": ReservaSerializer(reserva).data,
+            }
+        )
+
+
+class CreditosClaseParticularView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        verificar_socio(request.user)
+        creditos = (
+            CreditoClaseParticular.objects
+            .select_related("pago")
+            .filter(pago__socio=request.user)
+            .order_by("-fecha_creacion")
+        )
+        return Response([
+            {
+                "id": credito.id,
+                "categoria": credito.categoria,
+                "estado": credito.estado,
+                "disponible": credito.estado == CreditoClaseParticular.Estado.VIGENTE
+                and not credito.reservas.filter(
+                    estado=Reserva.Estado.CONFIRMADA,
+                    asistencia__in=[
+                        Reserva.Asistencia.PENDIENTE,
+                        Reserva.Asistencia.ASISTIO,
+                    ],
+                ).exists(),
+                "fecha_creacion": credito.fecha_creacion,
+            }
+            for credito in creditos
+        ])
+
+
+class RegistrarAsistenciaView(APIView):
+
+    permission_classes = [
+        permissions.IsAuthenticated
+    ]
+
+    def post(self, request, pk):
+
+        if request.user.rol not in (
+            "DUENA",
+            "COACH"
+        ):
+
             raise PermissionDenied(
-                "Solo la dueña o el coach asignado pueden registrar asistencia."
+                "Solo la dueña o el coach asignado "
+                "pueden registrar asistencia."
             )
 
         asistencia = request.data.get("asistencia")
@@ -698,56 +1201,67 @@ class RegistrarAsistenciaView(APIView):
             Reserva.Asistencia.ASISTIO,
             Reserva.Asistencia.NO_ASISTIO
         ):
+
             raise ValidationError({
                 "asistencia": "Usa ASISTIO o NO_ASISTIO."
             })
 
         with transaction.atomic():
+
             try:
+
                 reserva = (
                     Reserva.objects
                     .select_for_update(of=("self",))
-                    .select_related("clase", "membresia")
+                    .select_related(
+                        "clase",
+                        "membresia"
+                    )
                     .get(pk=pk)
                 )
+
             except Reserva.DoesNotExist:
-                raise NotFound("Reserva no encontrada.")
+
+                raise NotFound(
+                    "Reserva no encontrada."
+                )
 
             if (
                 request.user.rol == "COACH"
                 and reserva.clase.coach_id != request.user.pk
             ):
+
                 raise PermissionDenied(
-                    "Solo puedes registrar asistencia en tus propias clases."
+                    "Solo puedes registrar asistencia "
+                    "en tus propias clases."
                 )
 
             if reserva.estado != Reserva.Estado.CONFIRMADA:
+
                 raise ValidationError(
-                    "Solo se registra asistencia en reservas confirmadas."
+                    "Solo se registra asistencia "
+                    "en reservas confirmadas."
                 )
 
             if reserva.asistencia != Reserva.Asistencia.PENDIENTE:
+
                 raise ValidationError(
-                    "La asistencia ya fue registrada. No se puede aplicar dos veces."
+                    "La asistencia ya fue registrada. "
+                    "No se puede aplicar dos veces."
                 )
 
-            fin_clase = timezone.make_aware(
-                datetime.combine(
-                    reserva.clase.fecha,
-                    reserva.clase.hora_fin
-                ),
-                timezone.get_current_timezone()
-            )
+            if not puede_registrar_asistencia(reserva.clase):
 
-            if timezone.now() < fin_clase:
                 raise ValidationError(
-                    "La asistencia se registra una vez finalizada la clase."
+                    "El registro normal se permite desde una hora antes "
+                    "hasta 20 minutos después del inicio."
                 )
 
             if (
                 asistencia == Reserva.Asistencia.NO_ASISTIO
                 and reserva.membresia_id
             ):
+
                 membresia = (
                     Membresia.objects
                     .select_for_update()
@@ -756,16 +1270,26 @@ class RegistrarAsistenciaView(APIView):
 
                 if (
                     membresia.vigente
-                    and membresia.clases_restantes < membresia.clases_totales
+                    and membresia.clases_restantes
+                    < membresia.clases_totales
                 ):
+
                     membresia.clases_restantes += 1
+
                     membresia.save(
-                        update_fields=["clases_restantes"]
+                        update_fields=[
+                            "clases_restantes"
+                        ]
                     )
+
                     reserva.clase_devuelta = True
 
             reserva.asistencia = asistencia
-            reserva.fecha_registro_asistencia = timezone.now()
+
+            reserva.fecha_registro_asistencia = (
+                timezone.now()
+            )
+
             reserva.registrado_por = request.user
 
             reserva.save(
@@ -776,6 +1300,11 @@ class RegistrarAsistenciaView(APIView):
                     "clase_devuelta"
                 ]
             )
+
+            if asistencia == Reserva.Asistencia.ASISTIO:
+                consumir_credito_por_asistencia(reserva)
+            else:
+                devolver_credito_por_reserva(reserva)
 
         return Response(
             ReservaSerializer(reserva).data

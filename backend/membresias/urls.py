@@ -10,6 +10,8 @@ from .views import (
     ReservarClaseView,
     ResolverReservaParticularView,
     RegistrarAsistenciaView,
+    CancelarReservaView,
+    CreditosClaseParticularView,
 )
 
 from .views_configuracion import (
@@ -96,6 +98,16 @@ urlpatterns = [
         "reservas/<int:pk>/resolver/",
         ResolverReservaParticularView.as_view(),
         name="resolver-reserva"
+    ),
+    path(
+        "reservas/<int:pk>/cancelar/",
+        CancelarReservaView.as_view(),
+        name="cancelar-reserva"
+    ),
+    path(
+        "creditos/",
+        CreditosClaseParticularView.as_view(),
+        name="creditos-clase-particular"
     ),
     path(
         "reservas/<int:pk>/asistencia/",

@@ -6,6 +6,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from membresias.models import Membresia, Reserva
+from membresias.servicios_creditos import devolver_credito_por_reserva
 
 
 class Command(BaseCommand):
@@ -32,15 +33,15 @@ class Command(BaseCommand):
         for reserva_pendiente in reservas:
             clase = reserva_pendiente.clase
 
-            cierre_qr = timezone.make_aware(
+            limite_asistencia = timezone.make_aware(
                 datetime.combine(
                     clase.fecha,
-                    clase.hora_fin
+                    clase.hora_inicio
                 ),
                 zona_horaria
-            ) + timedelta(hours=1)
+            ) + timedelta(minutes=20)
 
-            if ahora <= cierre_qr:
+            if ahora <= limite_asistencia:
                 continue
 
             with transaction.atomic():
@@ -87,6 +88,7 @@ class Command(BaseCommand):
                         "clase_devuelta"
                     ]
                 )
+                devolver_credito_por_reserva(reserva)
 
                 procesadas += 1
 

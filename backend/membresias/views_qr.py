@@ -22,6 +22,10 @@ from .models import (
     DesafioPruebaVida,
 )
 from .serializers import ReservaSerializer
+from .servicios_creditos import (
+    consumir_credito_por_asistencia,
+    devolver_credito_por_reserva,
+)
 
 
 
@@ -239,6 +243,9 @@ class EscanearQRAsistenciaView(APIView):
                 'fecha_registro_asistencia',
                 'registrado_por',
             ])
+            if reserva.credito_particular_id:
+                from .servicios_creditos import consumir_credito_por_asistencia
+                consumir_credito_por_asistencia(reserva)
 
             datos_reserva = ReservaSerializer(reserva).data
 
@@ -366,6 +373,11 @@ class CambioExcepcionalAsistenciaView(APIView):
                 'registrado_por',
                 'clase_devuelta',
             ])
+
+            if nueva_asistencia == Reserva.Asistencia.ASISTIO:
+                consumir_credito_por_asistencia(reserva)
+            elif nueva_asistencia == Reserva.Asistencia.NO_ASISTIO:
+                devolver_credito_por_reserva(reserva)
 
             DesafioPruebaVida.objects.filter(
                 reserva=reserva,

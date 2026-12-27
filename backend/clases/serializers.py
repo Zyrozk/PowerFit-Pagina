@@ -1,15 +1,28 @@
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
-from .models import Clase, TipoClase, HorarioClase
+from .models import (
+    Clase,
+    TipoClase,
+    HorarioClase,
+    CategoriaClase,
+)
+
+from membresias.servicios_precios import (
+    obtener_precios_particulares,
+)
 
 
 class ClaseSerializer(serializers.ModelSerializer):
     tipo = serializers.CharField(max_length=50)
     coach_nombre = serializers.SerializerMethodField()
-    cupos_ocupados = serializers.IntegerField(read_only=True)
+    cupos_ocupados = serializers.SerializerMethodField()
     cupos_disponibles = serializers.SerializerMethodField()
     tipo_nombre = serializers.SerializerMethodField()
+
+    categoria = serializers.SerializerMethodField()
+
+    precio_particular = serializers.SerializerMethodField()
 
     class Meta:
         model = Clase
@@ -17,6 +30,8 @@ class ClaseSerializer(serializers.ModelSerializer):
             "id",
             "tipo",
             "tipo_nombre",
+            "categoria",
+            "precio_particular",
             "fecha",
             "hora_inicio",
             "hora_fin",
@@ -32,9 +47,47 @@ class ClaseSerializer(serializers.ModelSerializer):
             "id",
             "coach_nombre",
             "tipo_nombre",
+            "categoria",
+            "precio_particular",
             "cupos_ocupados",
             "cupos_disponibles"
         ]
+
+    def get_categoria(self, obj):
+
+        if not hasattr(self, "_categorias_tipos"):
+
+            self._categorias_tipos = dict(
+                TipoClase.objects.values_list(
+                    "codigo",
+                    "categoria"
+                )
+            )
+
+        categoria = self._categorias_tipos.get(
+            obj.tipo
+        )
+
+        if categoria is not None:
+            return categoria
+
+        if obj.tipo == "MUSCULACION":
+            return CategoriaClase.MUSCULACION
+
+        return CategoriaClase.DIRIGIDA
+
+
+    def get_precio_particular(self, obj):
+
+        if not hasattr(self, "_precios_particulares"):
+
+            self._precios_particulares = (
+                obtener_precios_particulares()
+            )
+
+        categoria = self.get_categoria(obj)
+
+        return self._precios_particulares[categoria]
         
     def get_tipo_nombre(self, obj):
         if not hasattr(self, "_nombres_tipos"):
@@ -48,7 +101,7 @@ class ClaseSerializer(serializers.ModelSerializer):
         )
 
     def get_cupos_disponibles(self, obj):
-        ocupados = getattr(obj, "cupos_ocupados", None)
+        ocupados = self.get_cupos_ocupados(obj)
 
         if ocupados is None:
             ocupados = obj.reservas.filter(
@@ -56,6 +109,26 @@ class ClaseSerializer(serializers.ModelSerializer):
             ).count()
 
         return max(0, obj.cupos - ocupados)
+
+    def get_cupos_ocupados(self, obj):
+        reservas = getattr(obj, "reservas_ocupadas", None)
+        externos = getattr(obj, "externos_ocupados", None)
+        if reservas is not None and externos is not None:
+            return reservas + externos
+        from pagos.models import AsistenteExterno, Pago
+        return (
+            obj.reservas.filter(
+                estado__in=["CONFIRMADA", "PENDIENTE"]
+            ).count()
+            + AsistenteExterno.objects.filter(
+                clase=obj,
+                pago__estado__in=[
+                    Pago.EstadoPago.PENDIENTE,
+                    Pago.EstadoPago.APROBADO,
+                ],
+                estado_registro=AsistenteExterno.EstadoRegistro.ACTIVO,
+            ).count()
+        )
 
     def get_coach_nombre(self, obj):
         return obj.coach.get_full_name() or obj.coach.username
@@ -206,9 +279,11 @@ class ClaseSerializer(serializers.ModelSerializer):
                 })
 
         if instancia is None and "cupos" not in attrs:
-            attrs["cupos"] = self.validate_cupos(
-                tipo.cupos_predeterminados
-            )
+            if tipo.cupos_predeterminados is None:
+                raise serializers.ValidationError({
+                    "cupos": "Debes configurar los cupos de esta clase."
+                })
+            attrs["cupos"] = self.validate_cupos(tipo.cupos_predeterminados)
 
         return attrs
 
@@ -238,12 +313,15 @@ class TipoClaseSerializer(serializers.ModelSerializer):
             "id",
             "codigo",
             "nombre",
+            "categoria",
             "cupos_predeterminados",
             "activa"
         ]
+
         read_only_fields = [
             "id",
-            "codigo"
+            "codigo",
+            "categoria"
         ]
 
     def validate_nombre(self, value):
@@ -271,7 +349,7 @@ class TipoClaseSerializer(serializers.ModelSerializer):
         return nombre
 
     def validate_cupos_predeterminados(self, value):
-        if not 1 <= value <= 32767:
+        if value is not None and not 1 <= value <= 32767:
             raise serializers.ValidationError(
                 "Los cupos deben estar entre 1 y 32767."
             )

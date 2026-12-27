@@ -20,6 +20,7 @@ class PlanMembresiaSerializer(serializers.ModelSerializer):
             "nombre",
             "precio_clp",
             "clases",
+            "categoria",
             "fecha_creacion",
             "fecha_actualizacion"
         ]
@@ -63,6 +64,21 @@ class PlanMembresiaSerializer(serializers.ModelSerializer):
         return value
 
     def validate(self, attrs):
+        categoria = attrs.get(
+            "categoria",
+            getattr(self.instance, "categoria", None)
+        )
+
+        if (
+            self.instance is not None
+            and categoria != self.instance.categoria
+        ):
+            raise serializers.ValidationError({
+                "categoria": (
+                    "No se puede modificar la categoría "
+                    "de un plan existente."
+                )
+            })
         nombre = attrs.get(
             "nombre",
             getattr(self.instance, "nombre", None)
@@ -138,6 +154,7 @@ class MembresiaSerializer(serializers.ModelSerializer):
             "pago",
             "plan",
             "nombre_plan",
+            "categoria",
             "estado",
             "clases_totales",
             "clases_restantes",
@@ -165,6 +182,11 @@ class ReservaSerializer(serializers.ModelSerializer):
     nombre_socio = serializers.SerializerMethodField()
 
     nombre_clase = serializers.SerializerMethodField()
+
+    categoria = serializers.CharField(
+    source="clase.categoria",
+    read_only=True
+    )
 
     fecha_clase = serializers.DateField(
         source="clase.fecha",
@@ -212,7 +234,10 @@ class ReservaSerializer(serializers.ModelSerializer):
             "fecha_registro_asistencia",
             "registrado_por",
             "clase_devuelta",
+            "credito_particular",
+            "fecha_cancelacion_socio",
             "nombre_clase",
+            "categoria",
             "fecha_clase",
             "hora_inicio",
             "hora_fin",

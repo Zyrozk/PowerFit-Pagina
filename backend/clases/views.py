@@ -54,14 +54,26 @@ class ClaseViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = Clase.objects.select_related("coach").annotate(
-            cupos_ocupados=Count(
+            reservas_ocupadas=Count(
                 "reservas",
                 filter=Q(
                     reservas__estado__in=[
                         "CONFIRMADA",
                         "PENDIENTE"
                     ]
-                )
+                ),
+                distinct=True,
+            ),
+            externos_ocupados=Count(
+                "asistentes_externos",
+                filter=Q(
+                    asistentes_externos__pago__estado__in=[
+                        "PENDIENTE",
+                        "APROBADO",
+                    ],
+                    asistentes_externos__estado_registro="ACTIVO",
+                ),
+                distinct=True,
             )
         )
 

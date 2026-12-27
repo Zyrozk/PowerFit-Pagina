@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
-
+from clases.models import CategoriaClase
 
 def sumar_mes(fecha):
     anio = fecha.year + (fecha.month // 12)
@@ -43,6 +43,11 @@ class PlanMembresia(models.Model):
     precio_clp = models.PositiveIntegerField()
 
     clases = models.PositiveSmallIntegerField()
+    categoria = models.CharField(
+    max_length=15,
+    choices=CategoriaClase.choices,
+    default=CategoriaClase.DIRIGIDA
+)
 
     fecha_creacion = models.DateTimeField(
         auto_now_add=True
@@ -125,6 +130,12 @@ class Membresia(models.Model):
         max_length=50
     )
 
+    categoria = models.CharField(
+    max_length=15,
+    choices=CategoriaClase.choices,
+    default=CategoriaClase.DIRIGIDA
+    )
+
     nombre_plan = models.CharField(
         max_length=100,
         blank=True,
@@ -179,6 +190,50 @@ class Membresia(models.Model):
             self.plan
         )
 
+class CreditoClaseParticular(models.Model):
+
+    class Estado(models.TextChoices):
+        VIGENTE = "VIGENTE", "Vigente"
+        CONSUMIDO = "CONSUMIDO", "Consumido"
+        BLOQUEADO = "BLOQUEADO", "Bloqueado"
+        REEMBOLSADO = "REEMBOLSADO", "Reembolsado"
+
+    pago = models.OneToOneField(
+        "pagos.Pago",
+        on_delete=models.PROTECT,
+        related_name="credito_clase_particular"
+    )
+
+    categoria = models.CharField(
+        max_length=20,
+        choices=CategoriaClase.choices
+    )
+
+    estado = models.CharField(
+        max_length=15,
+        choices=Estado.choices,
+        default=Estado.VIGENTE
+    )
+
+    fecha_creacion = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    fecha_actualizacion = models.DateTimeField(
+        auto_now=True
+    )
+
+    class Meta:
+        ordering = ["fecha_creacion", "id"]
+        verbose_name = "Crédito de clase particular"
+        verbose_name_plural = "Créditos de clases particulares"
+
+    def __str__(self):
+        return (
+            f"Crédito #{self.id} - "
+            f"{self.pago.socio.username} - "
+            f"{self.get_categoria_display()}"
+        )
 
 class Reserva(models.Model):
 
@@ -243,6 +298,19 @@ class Reserva(models.Model):
         related_name="reserva"
     )
 
+    credito_particular = models.ForeignKey(
+        CreditoClaseParticular,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="reservas"
+    )
+
+    fecha_cancelacion_socio = models.DateTimeField(
+        null=True,
+        blank=True
+    )
+
     estado = models.CharField(
         max_length=10,
         choices=Estado.choices,
@@ -264,6 +332,24 @@ class Reserva(models.Model):
                     ]
                 ),
                 name="reserva_unica_socio_clase_activa"
+            ),
+            models.UniqueConstraint(
+                fields=["credito_particular"],
+                condition=models.Q(
+                    estado="CONFIRMADA",
+                    asistencia__in=[
+                        "PENDIENTE",
+                        "ASISTIO"
+                    ]
+                ),
+                name="reserva_unica_credito_vigente"
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(credito_particular__isnull=True)
+                    | models.Q(membresia__isnull=True)
+                ),
+                name="reserva_credito_sin_membresia"
             )
         ]
 
@@ -317,17 +403,14 @@ class SesionQRAsistencia(models.Model):
 
     @property
     def fin_validez(self):
-        fin = datetime.combine(
-            self.clase.fecha,
-            self.clase.hora_fin
-        )
-
-        fin = timezone.make_aware(
-            fin,
+        inicio = timezone.make_aware(
+            datetime.combine(
+                self.clase.fecha,
+                self.clase.hora_inicio
+            ),
             timezone.get_current_timezone()
         )
-
-        return fin + timedelta(hours=1)
+        return inicio + timedelta(minutes=20)
 
     @property
     def vigente(self):
@@ -446,17 +529,14 @@ class SesionAsistenciaFacial(models.Model):
 
     @property
     def fin_validez(self):
-        fin = datetime.combine(
-            self.clase.fecha,
-            self.clase.hora_fin
-        )
-
-        fin = timezone.make_aware(
-            fin,
+        inicio = timezone.make_aware(
+            datetime.combine(
+                self.clase.fecha,
+                self.clase.hora_inicio
+            ),
             timezone.get_current_timezone()
         )
-
-        return fin + timedelta(hours=1)
+        return inicio + timedelta(minutes=20)
 
     @property
     def vigente(self):

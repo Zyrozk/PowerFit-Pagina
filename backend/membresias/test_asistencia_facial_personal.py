@@ -34,7 +34,7 @@ class AsistenciaFacialPersonalTest(TestCase):
         self.ahora = timezone.make_aware(
             timezone.datetime.combine(
                 timezone.localdate(),
-                time(18, 30)
+                time(18, 10)
             )
         )
 

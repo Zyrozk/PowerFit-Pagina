@@ -2,8 +2,9 @@ from datetime import date, datetime, time, timedelta
 
 from django.utils import timezone
 from rest_framework import generics, permissions
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.permissions import BasePermission, IsAuthenticated
+from rest_framework.response import Response
 
 from .models import Pago
 from .serializers import PagoSerializer, PagoDuenaSerializer
@@ -15,6 +16,27 @@ from django.shortcuts import get_object_or_404
 from rest_framework.views import APIView
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
+from rest_framework import parsers
+from django.db import transaction
+from django.db.models import Sum
+
+from clases.models import Clase
+from membresias.models import CreditoClaseParticular, Reserva
+from .models import Bebida, PagoDetalle, Reembolso, AsistenteExterno
+from .serializers_productos import (
+    AsistenteExternoSerializer,
+    BebidaSerializer,
+    PagoDetalleSerializer,
+    ReembolsoSerializer,
+)
+from .services import (
+    agregar_bebidas_al_pago,
+    cambiar_estado_pago_producto,
+    parsear_bebidas,
+    validar_importes_compra,
+    validar_comprobante_transferencia,
+    validar_comprobante_reembolso,
+)
 
 
 class EsDuena(BasePermission):
@@ -25,6 +47,20 @@ class EsDuena(BasePermission):
         )
 
 
+def parsear_entero_positivo(valor, campo, requerido=False):
+    if valor in (None, "") and not requerido:
+        return None
+    if isinstance(valor, bool) or not isinstance(valor, (int, str)):
+        raise ValidationError({campo: "Debe ser un entero positivo."})
+    texto = str(valor).strip()
+    if not texto.isdecimal():
+        raise ValidationError({campo: "Debe ser un entero positivo."})
+    resultado = int(texto)
+    if resultado < 1:
+        raise ValidationError({campo: "Debe ser un entero positivo."})
+    return resultado
+
+
 
 class HistorialPagosView(generics.ListAPIView):
     serializer_class = PagoSerializer
@@ -33,7 +69,12 @@ class HistorialPagosView(generics.ListAPIView):
     def get_queryset(self):
         usuario = self.request.user
 
-        pagos = Pago.objects.select_related("socio")
+        pagos = Pago.objects.select_related("socio").prefetch_related(
+            "detalles__bebida",
+            "reembolsos__detalle__bebida",
+            "reembolsos__detalle__asistente_externo__clase",
+            "reembolsos__credito",
+        )
 
         if usuario.rol == "SOCIO":
             pagos = pagos.filter(socio=usuario)
@@ -117,10 +158,18 @@ class ExportarPagosExcelView(HistorialPagosView):
 
         for pago in pagos:
             fecha_local = timezone.localtime(pago.fecha_pago)
+            if pago.socio_id:
+                nombre_socio = pago.socio.get_full_name() or pago.socio.username
+            else:
+                externo = pago.asistentes_externos.first()
+                nombre_socio = (
+                    f"{externo.nombre} {externo.apellido}"
+                    if externo else "Asistente externo"
+                )
 
             hoja.append([
                 pago.id,
-                pago.socio.get_full_name() or pago.socio.username,
+                nombre_socio,
                 pago.get_tipo_pago_display(),
                 pago.get_metodo_pago_display(),
                 pago.monto,
@@ -216,6 +265,728 @@ class DocumentoPagoDuenaView(APIView):
             archivo,
             as_attachment=False,
             filename=nombre_archivo
+        )
+
+
+class BebidasView(generics.ListAPIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = BebidaSerializer
+
+    def get_queryset(self):
+        if self.request.user.rol in ("SOCIO", "COACH", "DUENA"):
+            if self.request.user.rol == "DUENA":
+                return Bebida.objects.all().order_by("nombre")
+            return Bebida.objects.filter(activa=True).order_by("nombre")
+        return Bebida.objects.none()
+
+
+class DetallesPagoView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pago_id):
+        pago = get_object_or_404(Pago.objects.select_related("socio"), pk=pago_id)
+        if request.user.rol == "SOCIO" and pago.socio_id != request.user.pk:
+            raise PermissionDenied("No puedes consultar detalles de otro pago.")
+        if request.user.rol not in ("SOCIO", "DUENA"):
+            raise PermissionDenied("No tienes permiso para consultar los detalles del pago.")
+        return Response(
+            PagoDetalleSerializer(
+                pago.detalles.select_related("bebida", "clase").order_by("id"),
+                many=True,
+            ).data
+        )
+
+
+class BebidaDuenaView(APIView):
+    permission_classes = [IsAuthenticated, EsDuena]
+
+    def post(self, request):
+        serializer = BebidaSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        bebida = Bebida.objects.create(
+            nombre=serializer.validated_data["nombre"].strip(),
+            precio_clp=serializer.validated_data["precio_clp"],
+            stock=serializer.validated_data["stock"],
+            activa=serializer.validated_data.get("activa", True),
+        )
+        return Response(BebidaSerializer(bebida).data, status=201)
+
+    def patch(self, request, pk):
+        with transaction.atomic():
+            bebida = get_object_or_404(
+                Bebida.objects.select_for_update(),
+                pk=pk,
+            )
+            serializer = BebidaSerializer(
+                bebida,
+                data=request.data,
+                partial=True,
+            )
+            serializer.is_valid(raise_exception=True)
+            serializer.save()
+        return Response(serializer.data)
+
+
+class ComprarBebidasView(APIView):
+    permission_classes = [IsAuthenticated]
+    parser_classes = [parsers.MultiPartParser, parsers.FormParser, parsers.JSONParser]
+
+    def post(self, request):
+        if request.user.rol != "SOCIO":
+            raise PermissionDenied("Solo socios pueden comprar bebidas.")
+
+        items = parsear_bebidas(
+            request.data.get("bebidas", request.data.get("bebidas_json"))
+        )
+        metodo = request.data.get("metodo_pago")
+        if not items:
+            raise ValidationError({"bebidas": "Debes seleccionar al menos una bebida."})
+        if metodo not in (
+            Pago.MetodoPago.EFECTIVO,
+            Pago.MetodoPago.TARJETA,
+            Pago.MetodoPago.TRANSFERENCIA,
+        ):
+            raise ValidationError({"metodo_pago": "Método de pago inválido."})
+
+        comprobante = request.FILES.get("comprobante")
+        if metodo == Pago.MetodoPago.TRANSFERENCIA:
+            validar_comprobante_transferencia(comprobante)
+        elif comprobante is not None:
+            raise ValidationError({
+                "comprobante": "Solo se adjunta un comprobante para transferencia."
+            })
+
+        with transaction.atomic():
+            validar_importes_compra(
+                items,
+                request.data.get("total_esperado"),
+            )
+            pago = Pago.objects.create(
+                socio=request.user,
+                tipo_pago=Pago.TipoPago.BEBIDAS,
+                metodo_pago=metodo,
+                monto=0,
+                estado=Pago.EstadoPago.PENDIENTE,
+                comprobante=comprobante,
+            )
+            pago.monto = agregar_bebidas_al_pago(pago, items)
+            pago.save(update_fields=["monto"])
+
+        return Response({
+            "id": pago.id,
+            "monto": pago.monto,
+            "estado": pago.estado,
+            "detalles": PagoDetalleSerializer(pago.detalles.all(), many=True).data,
+        }, status=201)
+
+
+class CancelarCompraBebidasView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pago_id):
+        if request.user.rol != "SOCIO":
+            raise PermissionDenied("Solo el socio titular puede cancelar esta compra.")
+        with transaction.atomic():
+            pago = get_object_or_404(Pago.objects.select_for_update(),
+                pk=pago_id,
+                socio=request.user,
+                tipo_pago=Pago.TipoPago.BEBIDAS,
+            )
+            if pago.estado != Pago.EstadoPago.PENDIENTE:
+                raise ValidationError("Solo se cancelan compras de bebidas pendientes.")
+            detalles = list(
+                PagoDetalle.objects.select_for_update()
+                .filter(pago=pago, tipo=PagoDetalle.TipoConcepto.BEBIDA)
+                .select_related("bebida")
+            )
+            for detalle in detalles:
+                if detalle.estado_entrega == "PENDIENTE_PAGO":
+                    detalle.bebida.stock += detalle.cantidad
+                    detalle.bebida.save(update_fields=["stock", "fecha_actualizacion"])
+                    detalle.estado_entrega = "ANULADA"
+                    detalle.save(update_fields=["estado_entrega"])
+            pago.estado = Pago.EstadoPago.CANCELADO
+            pago.motivo_rechazo = "Compra cancelada por el socio."
+            pago.save(update_fields=["estado", "motivo_rechazo"])
+        return Response(PagoSerializer(pago).data)
+
+
+class ResolverPagoProductoView(APIView):
+    permission_classes = [IsAuthenticated, EsDuena]
+    parser_classes = [parsers.MultiPartParser, parsers.FormParser, parsers.JSONParser]
+
+    def post(self, request, pago_id):
+        decision = request.data.get("decision")
+        if decision not in ("APROBAR", "RECHAZAR"):
+            raise ValidationError({"decision": "Usa APROBAR o RECHAZAR."})
+        with transaction.atomic():
+            pago = get_object_or_404(
+                Pago.objects.select_for_update(),
+                pk=pago_id,
+            )
+            if pago.tipo_pago not in (
+                Pago.TipoPago.BEBIDAS,
+                Pago.TipoPago.MIXTO,
+                Pago.TipoPago.ASISTENTE_EXTERNO,
+            ):
+                raise ValidationError(
+                    "Este pago debe resolverse desde su flujo de reserva o membresía."
+                )
+            if (
+                pago.tipo_pago == Pago.TipoPago.MIXTO
+                and PagoDetalle.objects.filter(
+                    pago=pago,
+                    reserva__isnull=False,
+                ).exists()
+            ):
+                raise ValidationError(
+                    "Este pago debe resolverse desde el flujo de su reserva."
+                )
+            if pago.estado != Pago.EstadoPago.PENDIENTE:
+                raise ValidationError("El pago ya fue resuelto.")
+            from membresias.views import validar_resolucion_pago
+            boleta, motivo = validar_resolucion_pago(
+                pago,
+                decision,
+                request.data,
+                request.FILES,
+            )
+            if boleta is not None:
+                pago.boleta = boleta
+            cambiar_estado_pago_producto(pago, decision, motivo)
+        return Response(PagoDuenaSerializer(pago).data)
+
+
+class DetalleEntregaView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, detalle_id):
+        if request.user.rol not in ("DUENA", "COACH"):
+            raise PermissionDenied("Solo la dueña o un coach pueden registrar entregas.")
+        with transaction.atomic():
+            detalle = (
+                PagoDetalle.objects.select_for_update()
+                .select_related("pago", "clase", "reserva__clase", "asistente_externo__clase")
+                .filter(pk=detalle_id)
+                .first()
+            )
+            if detalle is None:
+                raise NotFound("El detalle de pago no existe.")
+            if request.user.rol == "COACH":
+                clase = detalle.clase
+                if detalle.reserva_id:
+                    clase = detalle.reserva.clase
+                if detalle.asistente_externo_id:
+                    clase = detalle.asistente_externo.clase
+                if clase is None or clase.coach_id != request.user.pk:
+                    raise PermissionDenied(
+                        "Solo puedes entregar productos de tus clases asignadas."
+                    )
+            if detalle.pago.estado != Pago.EstadoPago.APROBADO:
+                raise ValidationError("Solo se entrega un producto pagado.")
+            if detalle.tipo != PagoDetalle.TipoConcepto.BEBIDA:
+                raise ValidationError("Este detalle no corresponde a una bebida.")
+            if detalle.estado_entrega == "REEMBOLSO_PENDIENTE":
+                raise ValidationError("La entrega está bloqueada por un reembolso pendiente.")
+            if detalle.estado_entrega in ("ENTREGADA", "REEMBOLSADA", "ANULADA"):
+                raise ValidationError("Esta unidad ya fue entregada.")
+            if Reembolso.objects.filter(
+                detalle=detalle,
+                estado=Reembolso.Estado.PENDIENTE,
+            ).exists():
+                raise ValidationError("La entrega está bloqueada por un reembolso pendiente.")
+            cantidad_reembolsada = sum(
+                Reembolso.objects.filter(
+                    detalle=detalle,
+                    estado=Reembolso.Estado.CONFIRMADO,
+                ).values_list("cantidad", flat=True)
+            )
+            cantidad_pendiente = detalle.cantidad - cantidad_reembolsada
+            if cantidad_pendiente <= 0:
+                raise ValidationError("No quedan unidades disponibles para entregar.")
+            detalle.cantidad_entregada = cantidad_pendiente
+            detalle.estado_entrega = "ENTREGADA"
+            detalle.save(update_fields=["estado_entrega", "cantidad_entregada"])
+        return Response(PagoDetalleSerializer(detalle).data)
+
+
+class RegistrarAsistenteExternoView(APIView):
+    permission_classes = [IsAuthenticated]
+    parser_classes = [parsers.MultiPartParser, parsers.FormParser, parsers.JSONParser]
+
+    def post(self, request):
+        if request.user.rol not in ("DUENA", "COACH"):
+            raise PermissionDenied("Solo la dueña o un coach pueden registrar asistentes externos.")
+
+        nombre = (request.data.get("nombre") or "").strip()
+        apellido = (request.data.get("apellido") or "").strip()
+        telefono = (request.data.get("telefono") or "").strip()
+        clase_id = request.data.get("clase_id")
+        metodo = request.data.get("metodo_pago")
+        bebidas = parsear_bebidas(
+            request.data.get("bebidas", request.data.get("bebidas_json"))
+        )
+
+        if not nombre or not apellido or not telefono:
+            raise ValidationError("Nombre, apellido y teléfono son obligatorios.")
+        if metodo not in (
+            Pago.MetodoPago.EFECTIVO,
+            Pago.MetodoPago.TARJETA,
+            Pago.MetodoPago.TRANSFERENCIA,
+        ):
+            raise ValidationError({"metodo_pago": "Método de pago inválido."})
+
+        comprobante = request.FILES.get("comprobante")
+        if metodo == Pago.MetodoPago.TRANSFERENCIA:
+            validar_comprobante_transferencia(comprobante)
+        elif comprobante is not None:
+            raise ValidationError({
+                "comprobante": "Solo se adjunta un comprobante para transferencia."
+            })
+
+        with transaction.atomic():
+            clase = get_object_or_404(
+                Clase.objects.select_for_update(),
+                pk=clase_id,
+            )
+            if request.user.rol == "COACH" and clase.coach_id != request.user.pk:
+                raise PermissionDenied("Solo puedes registrar asistentes en tus clases asignadas.")
+            if not clase.activa:
+                raise ValidationError("La clase no está activa.")
+            from membresias.servicios_horarios import puede_reservar_hasta
+            if not puede_reservar_hasta(clase):
+                raise ValidationError("Solo se puede registrar hasta 20 minutos después del inicio.")
+
+            inscritos = clase.reservas.filter(
+                estado__in=["CONFIRMADA", "PENDIENTE"]
+            ).count() + AsistenteExterno.objects.filter(
+                clase=clase,
+                pago__estado__in=[
+                    Pago.EstadoPago.PENDIENTE,
+                    Pago.EstadoPago.APROBADO,
+                ],
+                estado_registro=AsistenteExterno.EstadoRegistro.ACTIVO,
+            ).count()
+            if inscritos >= clase.cupos:
+                raise ValidationError("No quedan cupos disponibles.")
+
+            if AsistenteExterno.objects.filter(
+                nombre__iexact=nombre,
+                apellido__iexact=apellido,
+                telefono=telefono,
+                clase=clase,
+                estado_registro=AsistenteExterno.EstadoRegistro.ACTIVO,
+            ).exists():
+                raise ValidationError("Este asistente externo ya fue registrado en la clase.")
+
+            from membresias.servicios_precios import obtener_configuracion_particular
+            configuracion = obtener_configuracion_particular(
+                clase.categoria,
+                bloquear=True,
+            )
+            validar_importes_compra(
+                bebidas,
+                request.data.get("total_esperado"),
+                precio_particular=configuracion.precio_clp,
+                precio_particular_esperado=request.data.get("precio_esperado"),
+                requerir_precio_particular=bool(bebidas),
+            )
+
+            pago = Pago.objects.create(
+                socio=None,
+                tipo_pago=Pago.TipoPago.ASISTENTE_EXTERNO,
+                metodo_pago=metodo,
+                monto=0,
+                estado=Pago.EstadoPago.PENDIENTE,
+                comprobante=comprobante,
+            )
+            externo = AsistenteExterno.objects.create(
+                nombre=nombre,
+                apellido=apellido,
+                telefono=telefono,
+                clase=clase,
+                pago=pago,
+                responsable=request.user,
+            )
+
+            total = configuracion.precio_clp
+            PagoDetalle.objects.create(
+                pago=pago,
+                tipo=PagoDetalle.TipoConcepto.CLASE_PARTICULAR,
+                asistente_externo=externo,
+                clase=clase,
+                cantidad=1,
+                precio_unitario=configuracion.precio_clp,
+                subtotal=configuracion.precio_clp,
+                estado_entrega="NO_APLICA",
+            )
+
+            total += agregar_bebidas_al_pago(
+                pago,
+                bebidas,
+                asistente_externo=externo,
+                clase=clase,
+            )
+
+            pago.monto = total
+            pago.save(update_fields=["monto"])
+
+        return Response({
+            "asistente": AsistenteExternoSerializer(externo).data,
+            "monto": pago.monto,
+            "estado": pago.estado,
+        }, status=201)
+
+
+class AsistentesExternosView(generics.ListAPIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = AsistenteExternoSerializer
+
+    def get_queryset(self):
+        user = self.request.user
+        if user.rol not in ("DUENA", "COACH"):
+            raise PermissionDenied("Solo la dueña o un coach pueden consultar asistentes externos.")
+        queryset = AsistenteExterno.objects.select_related(
+            "clase", "pago", "responsable"
+        ).order_by("-fecha_registro")
+        if user.rol == "COACH":
+            queryset = queryset.filter(clase__coach=user)
+        clase_id = self.request.query_params.get("clase_id")
+        if clase_id:
+            queryset = queryset.filter(clase_id=clase_id)
+        return queryset
+
+
+class AsistenciaAsistenteExternoView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        if request.user.rol not in ("DUENA", "COACH"):
+            raise PermissionDenied("Solo la dueña o un coach pueden registrar asistencia.")
+        asistencia = request.data.get("asistencia")
+        if asistencia not in AsistenteExterno.Asistencia.values:
+            raise ValidationError({"asistencia": "Usa ASISTIO o NO_ASISTIO."})
+
+        with transaction.atomic():
+            externo = (
+                AsistenteExterno.objects.select_for_update()
+                .select_related("clase", "pago")
+                .filter(pk=pk)
+                .first()
+            )
+            if externo is None:
+                raise NotFound("El asistente externo no existe.")
+            if request.user.rol == "COACH" and externo.clase.coach_id != request.user.pk:
+                raise PermissionDenied("Solo puedes registrar asistencia en tus clases asignadas.")
+            if externo.pago.estado != Pago.EstadoPago.APROBADO:
+                raise ValidationError("Solo se registra asistencia con pago aprobado.")
+            if externo.estado_registro != AsistenteExterno.EstadoRegistro.ACTIVO:
+                raise ValidationError("El registro externo fue cancelado.")
+            from membresias.servicios_horarios import puede_registrar_asistencia
+            if not puede_registrar_asistencia(externo.clase):
+                raise ValidationError(
+                    "El registro normal se permite desde una hora antes hasta 20 minutos después del inicio."
+                )
+            if externo.asistencia != AsistenteExterno.Asistencia.PENDIENTE:
+                raise ValidationError("La asistencia externa ya fue registrada.")
+            externo.asistencia = asistencia
+            externo.fecha_registro_asistencia = timezone.now()
+            externo.save(update_fields=["asistencia", "fecha_registro_asistencia"])
+        return Response(AsistenteExternoSerializer(externo).data)
+
+
+class ReembolsosView(APIView):
+    permission_classes = [IsAuthenticated, EsDuena]
+    parser_classes = [parsers.MultiPartParser, parsers.FormParser, parsers.JSONParser]
+
+    def post(self, request):
+        pago_id = parsear_entero_positivo(
+            request.data.get("pago_id"),
+            "pago_id",
+            requerido=True,
+        )
+        detalle_id = parsear_entero_positivo(
+            request.data.get("detalle_id"),
+            "detalle_id",
+        )
+        credito_id = parsear_entero_positivo(
+            request.data.get("credito_id"),
+            "credito_id",
+        )
+        cantidad = parsear_entero_positivo(
+            request.data.get("cantidad", 1),
+            "cantidad",
+            requerido=True,
+        )
+        motivo = (request.data.get("motivo") or "").strip()
+        metodo = request.data.get("metodo")
+
+        if not motivo:
+            raise ValidationError({"motivo": "El motivo del reembolso es obligatorio."})
+        if len(motivo) > 1000:
+            raise ValidationError({"motivo": "El motivo no puede superar los 1000 caracteres."})
+        if metodo not in Reembolso.Metodo.values:
+            raise ValidationError({"metodo": "Método de devolución inválido."})
+        if (not detalle_id and not credito_id) or (detalle_id and credito_id):
+            raise ValidationError("Indica exactamente un detalle o un crédito a reembolsar.")
+        comprobante = request.FILES.get("comprobante")
+        if comprobante is not None:
+            validar_comprobante_reembolso(comprobante)
+
+        with transaction.atomic():
+            pago = get_object_or_404(
+                Pago.objects.select_for_update(),
+                pk=pago_id,
+            )
+            if pago.estado != Pago.EstadoPago.APROBADO:
+                raise ValidationError("Solo se reembolsan pagos aprobados.")
+
+            detalle = None
+            credito = None
+            cantidad_reembolso = 1
+            monto = 0
+            if detalle_id:
+                detalle = (
+                    PagoDetalle.objects.select_for_update()
+                    .select_related("bebida", "asistente_externo")
+                    .filter(pk=detalle_id, pago=pago)
+                    .first()
+                )
+                if detalle is None:
+                    raise NotFound("El detalle no pertenece al pago.")
+                if detalle.tipo == PagoDetalle.TipoConcepto.BEBIDA:
+                    if detalle.estado_entrega != "PENDIENTE_ENTREGA":
+                        raise ValidationError(
+                            "Solo se reembolsan bebidas pagadas y no entregadas."
+                        )
+                    cantidades_previas = Reembolso.objects.filter(
+                        detalle=detalle,
+                        estado__in=[
+                            Reembolso.Estado.PENDIENTE,
+                            Reembolso.Estado.CONFIRMADO,
+                        ],
+                    ).aggregate(total=Sum("cantidad"))["total"] or 0
+                    if cantidad > detalle.cantidad - cantidades_previas:
+                        raise ValidationError(
+                            "La cantidad supera las unidades disponibles para reembolso."
+                        )
+                    cantidad_reembolso = cantidad
+                    monto = detalle.precio_unitario * cantidad
+                elif (
+                    detalle.tipo == PagoDetalle.TipoConcepto.CLASE_PARTICULAR
+                    and detalle.asistente_externo_id
+                ):
+                    if detalle.estado_entrega != "NO_APLICA":
+                        raise ValidationError("Este producto ya está siendo reembolsado o fue reembolsado.")
+                    if Reembolso.objects.filter(
+                        detalle=detalle,
+                        estado__in=[
+                            Reembolso.Estado.PENDIENTE,
+                            Reembolso.Estado.CONFIRMADO,
+                        ],
+                    ).exists():
+                        raise ValidationError("Este producto ya tiene un reembolso registrado.")
+                    externo = (
+                        AsistenteExterno.objects.select_for_update()
+                        .get(pk=detalle.asistente_externo_id)
+                    )
+                    if (
+                        externo.asistencia == AsistenteExterno.Asistencia.ASISTIO
+                        or externo.estado_registro != AsistenteExterno.EstadoRegistro.ACTIVO
+                    ):
+                        raise ValidationError(
+                            "No se reembolsa una clase externa ya asistida o cancelada."
+                        )
+                    if cantidad != 1:
+                        raise ValidationError("La clase externa corresponde a una unidad.")
+                    monto = detalle.subtotal
+                    cantidad_reembolso = 1
+                else:
+                    raise ValidationError(
+                        "Este concepto no es reembolsable mediante este flujo."
+                    )
+            if credito_id:
+                credito = (
+                    CreditoClaseParticular.objects.select_for_update()
+                    .filter(pk=credito_id, pago=pago)
+                    .first()
+                )
+                if credito is None:
+                    raise NotFound("El crédito no pertenece al pago.")
+                if credito.estado != CreditoClaseParticular.Estado.VIGENTE:
+                    raise ValidationError("Solo se reembolsan créditos todavía no utilizados.")
+                if credito.reservas.filter(
+                    estado=Reserva.Estado.CONFIRMADA,
+                    asistencia__in=[
+                        Reserva.Asistencia.PENDIENTE,
+                        Reserva.Asistencia.ASISTIO,
+                    ],
+                ).exists():
+                    raise ValidationError("No se puede reembolsar un crédito asignado a una reserva activa.")
+                detalle_clase = PagoDetalle.objects.select_for_update().filter(
+                    pago=pago,
+                    tipo=PagoDetalle.TipoConcepto.CLASE_PARTICULAR,
+                ).first()
+                if detalle_clase is None:
+                    raise ValidationError("El pago no tiene el detalle histórico de la clase.")
+                monto = detalle_clase.subtotal
+                cantidad_reembolso = 1
+
+            reembolsado = Reembolso.objects.filter(
+                pago=pago,
+                estado__in=[
+                    Reembolso.Estado.PENDIENTE,
+                    Reembolso.Estado.CONFIRMADO,
+                ],
+            ).aggregate(total=Sum("monto"))["total"] or 0
+            if monto <= 0 or reembolsado + monto > pago.monto:
+                raise ValidationError(
+                    "El monto excede el importe pagado todavía disponible."
+                )
+
+            reembolso = Reembolso.objects.create(
+                pago=pago,
+                detalle=detalle,
+                credito=credito,
+                cantidad=cantidad_reembolso,
+                monto=monto,
+                motivo=motivo,
+                metodo=metodo,
+                comprobante=comprobante,
+                duena=request.user,
+            )
+            if credito:
+                credito.estado = "BLOQUEADO"
+                credito.save(update_fields=["estado", "fecha_actualizacion"])
+            if detalle:
+                detalle.estado_entrega = "REEMBOLSO_PENDIENTE"
+                detalle.save(update_fields=["estado_entrega"])
+
+        return Response(ReembolsoSerializer(reembolso).data, status=201)
+
+    def get(self, request):
+        queryset = Reembolso.objects.select_related(
+            "pago", "detalle", "credito", "duena"
+        ).order_by("-fecha_creacion")
+        return Response(ReembolsoSerializer(queryset, many=True).data)
+
+
+class ResolverReembolsoView(APIView):
+    permission_classes = [IsAuthenticated, EsDuena]
+    parser_classes = [parsers.MultiPartParser, parsers.FormParser, parsers.JSONParser]
+
+    def post(self, request, pk):
+        decision = request.data.get("decision")
+        if decision not in ("CONFIRMAR", "RECHAZAR"):
+            raise ValidationError({"decision": "Usa CONFIRMAR o RECHAZAR."})
+        comprobante = request.FILES.get("comprobante")
+        if comprobante is not None:
+            validar_comprobante_reembolso(comprobante)
+
+        with transaction.atomic():
+            reembolso = get_object_or_404(
+                Reembolso.objects.select_for_update(),
+                pk=pk,
+            )
+            if reembolso.estado != Reembolso.Estado.PENDIENTE:
+                raise ValidationError("El reembolso ya fue resuelto.")
+            pago = get_object_or_404(
+                Pago.objects.select_for_update(),
+                pk=reembolso.pago_id,
+            )
+            detalle = None
+            credito = None
+            if reembolso.detalle_id:
+                detalle = get_object_or_404(
+                    PagoDetalle.objects.select_for_update().select_related(
+                    "bebida", "asistente_externo"
+                    ),
+                    pk=reembolso.detalle_id,
+                )
+            if reembolso.credito_id:
+                credito = get_object_or_404(
+                    CreditoClaseParticular.objects.select_for_update(),
+                    pk=reembolso.credito_id,
+                )
+
+            if decision == "CONFIRMAR":
+                if reembolso.metodo == Reembolso.Metodo.TRANSFERENCIA:
+                    if comprobante is None and not reembolso.comprobante:
+                        raise ValidationError({
+                            "comprobante": "Adjunta el comprobante de devolución para confirmar."
+                        })
+                if comprobante is not None:
+                    reembolso.comprobante = comprobante
+                reembolso.estado = Reembolso.Estado.CONFIRMADO
+                if credito:
+                    if credito.estado != "BLOQUEADO":
+                        raise ValidationError("El crédito ya no está bloqueado para este reembolso.")
+                    credito.estado = "REEMBOLSADO"
+                    credito.save(update_fields=["estado", "fecha_actualizacion"])
+                if detalle and detalle.tipo == PagoDetalle.TipoConcepto.BEBIDA:
+                    detalle.bebida.stock += reembolso.cantidad
+                    detalle.bebida.save(update_fields=["stock", "fecha_actualizacion"])
+                    refunded_quantity = (
+                        Reembolso.objects.filter(
+                            detalle=detalle,
+                            estado__in=[
+                                Reembolso.Estado.PENDIENTE,
+                                Reembolso.Estado.CONFIRMADO,
+                            ],
+                        ).aggregate(total=Sum("cantidad"))["total"] or 0
+                    )
+                    detalle.estado_entrega = (
+                        "REEMBOLSADA"
+                        if refunded_quantity >= detalle.cantidad
+                        else "PENDIENTE_ENTREGA"
+                    )
+                    detalle.save(update_fields=["estado_entrega"])
+                elif detalle:
+                    detalle.estado_entrega = "REEMBOLSADA"
+                    detalle.save(update_fields=["estado_entrega"])
+                    if detalle.asistente_externo_id:
+                        AsistenteExterno.objects.filter(
+                            pk=detalle.asistente_externo_id
+                        ).update(estado_registro=AsistenteExterno.EstadoRegistro.CANCELADO)
+            else:
+                reembolso.estado = Reembolso.Estado.RECHAZADO
+                if credito and credito.estado == "BLOQUEADO":
+                    credito.estado = "VIGENTE"
+                    credito.save(update_fields=["estado", "fecha_actualizacion"])
+                if detalle:
+                    detalle.estado_entrega = (
+                        "PENDIENTE_ENTREGA"
+                        if detalle.tipo == PagoDetalle.TipoConcepto.BEBIDA
+                        else "NO_APLICA"
+                    )
+                    detalle.save(update_fields=["estado_entrega"])
+
+            reembolso.fecha_resolucion = timezone.now()
+            reembolso.resuelto_por = request.user
+            reembolso.save(update_fields=[
+                "estado",
+                "comprobante",
+                "fecha_resolucion",
+                "resuelto_por",
+            ])
+        return Response(ReembolsoSerializer(reembolso).data)
+
+
+class ReembolsoDocumentoView(APIView):
+    permission_classes = [IsAuthenticated, EsDuena]
+
+    def get(self, request, pk):
+        reembolso = get_object_or_404(Reembolso, pk=pk)
+        if not reembolso.comprobante:
+            raise NotFound("El reembolso no tiene comprobante.")
+        try:
+            archivo = reembolso.comprobante.open("rb")
+        except (FileNotFoundError, OSError):
+            raise NotFound("No se encontró el archivo solicitado.")
+        return FileResponse(
+            archivo,
+            as_attachment=False,
+            filename=reembolso.comprobante.name.rsplit("/", 1)[-1],
         )
 
 

@@ -26,11 +26,8 @@ class ConcurrenciaFacialTest(TransactionTestCase):
 
     def setUp(self):
 
-        self.assertEqual(
-            connection.vendor,
-            "postgresql",
-            "Esta prueba requiere PostgreSQL."
-        )
+        if connection.vendor != "postgresql":
+            self.skipTest("Esta prueba de concurrencia requiere PostgreSQL.")
 
         test_asistencia_facial_personal.AsistenciaFacialPersonalTest.setUp(
             self

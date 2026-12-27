@@ -5,6 +5,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from clases.models import Clase
+from pagos.models import AsistenteExterno, Pago
 from usuarios.models import RegistroFacial
 from usuarios.servicios_faciales import validar_consentimiento_facial
 
@@ -61,6 +62,8 @@ def respuesta_no_disponible(
     total_registrados=0,
     total_pendientes=0,
     total_disponibles=0,
+    total_asistentes_externos=0,
+    total_asistentes_externos_registrados=0,
 ):
 
     return Response(
@@ -73,6 +76,10 @@ def respuesta_no_disponible(
             "total_registrados": total_registrados,
             "total_pendientes": total_pendientes,
             "total_disponibles": total_disponibles,
+            "total_asistentes_externos": total_asistentes_externos,
+            "total_asistentes_externos_registrados": (
+                total_asistentes_externos_registrados
+            ),
             "reservas": [],
         },
         status=status.HTTP_200_OK
@@ -138,6 +145,11 @@ class DisponibilidadAsistenciaFacialView(APIView):
                 "id"
             )
         )
+        asistentes_externos = AsistenteExterno.objects.filter(
+            clase=clase,
+            estado_registro=AsistenteExterno.EstadoRegistro.ACTIVO,
+            pago__estado=Pago.EstadoPago.APROBADO,
+        )
 
         reservas_pendientes = [
             reserva
@@ -145,12 +157,14 @@ class DisponibilidadAsistenciaFacialView(APIView):
             if puede_registrar_asistencia_facial(reserva)
         ]
 
-        total_inscritos = len(reservas)
+        total_inscritos = len(reservas) + asistentes_externos.count()
 
         total_registrados = sum(
             reserva.asistencia == Reserva.Asistencia.ASISTIO
             for reserva in reservas
-        )
+        ) + asistentes_externos.filter(
+            asistencia=AsistenteExterno.Asistencia.ASISTIO
+        ).count()
 
         total_pendientes = len(reservas_pendientes)
 
@@ -159,6 +173,10 @@ class DisponibilidadAsistenciaFacialView(APIView):
             "total_inscritos": total_inscritos,
             "total_registrados": total_registrados,
             "total_pendientes": total_pendientes,
+            "total_asistentes_externos": asistentes_externos.count(),
+            "total_asistentes_externos_registrados": asistentes_externos.filter(
+                asistencia=AsistenteExterno.Asistencia.ASISTIO
+            ).count(),
         }
 
         if not clase.activa:

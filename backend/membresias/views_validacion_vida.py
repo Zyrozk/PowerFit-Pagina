@@ -37,6 +37,7 @@ from .models import Membresia, CambioExcepcionalAsistencia
 from .servicios_reasistencia import (
     puede_registrar_asistencia_facial,
 )
+from .servicios_creditos import consumir_credito_por_asistencia
 
 
 logger = logging.getLogger(__name__)
@@ -627,6 +628,8 @@ class ValidarPruebaVidaView(APIView):
 
             clases_antes = None
             clases_despues = None
+
+            consumir_credito_por_asistencia(reserva)
 
             if reserva.membresia_id:
 
