@@ -10,6 +10,13 @@ con `{"detail":"..."}` o con el nombre del campo como clave. Respuestas comunes:
 de estado. No se deben interpretar como exitosas respuestas con `detail` o con
 `codigo` distinto de los valores de exito descritos.
 
+## M?todos de pago
+
+Las nuevas interfaces deben ofrecer `EFECTIVO_TARJETA` (Efectivo/Tarjeta)
+y `TRANSFERENCIA`. Los clientes anteriores pueden seguir enviando
+`EFECTIVO` o `TARJETA`; Django conserva el valor recibido.
+No se modifica el m?todo de los pagos hist?ricos ni los m?todos de devoluci?n.
+
 ## Membresias, reservas y creditos
 
 | Metodo y URL | Roles | Uso |
@@ -63,7 +70,7 @@ Solicitud `POST /reservas/crear/` con membresia:
 Campos: `clase_id`, `modalidad` y la referencia que corresponda son obligatorios.
 `modalidad` admite `MEMBRESIA` (`membresia_id`), `CREDITO` (`credito_id`) o
 `PARTICULAR`. `metodo_pago` es necesario cuando hay un pago de clase particular
-o bebidas; admite `EFECTIVO`, `TARJETA` o `TRANSFERENCIA`. Efectivo y tarjeta
+o bebidas; admite `EFECTIVO_TARJETA`, `TRANSFERENCIA`, `EFECTIVO` o `TARJETA`. Efectivo y tarjeta
 siguen aceptando JSON. Para transferencia se envia multipart con
 `comprobante` (imagen JPG/JPEG/PNG/WEBP de hasta 10 MB).
 
@@ -189,13 +196,20 @@ pendientes siguen requiriendo resolucion de pago.
 | `PATCH /api/pagos/bebidas/administrar/{id}/` | Duena | Actualiza nombre, precio, stock o estado activo. |
 | `POST /api/pagos/bebidas/comprar/` | Socio | Compra independiente. |
 | `POST /api/pagos/{pago_id}/cancelar-compra/` | Socio titular | Cancela solo una compra de bebidas pendiente. |
-| `GET /api/pagos/{pago_id}/detalles/` | Duena o socio titular | Consulta conceptos, precio historico y entrega. |
+| `GET /api/pagos/{pago_id}/detalles/` | Duena o socio titular | Consulta conceptos, precio historico y entrega; la duena recibe disponibilidad e historial para reembolsos. |
 | `POST /api/pagos/duena/{pago_id}/resolver/` | Duena | Aprueba o rechaza pagos de bebidas, mixtos o asistentes externos. |
 | `POST /api/pagos/detalles/{detalle_id}/entregar/` | Duena o coach de la clase | Registra la entrega una sola vez. |
+| `GET /api/pagos/entregas/pendientes/` | Duena o coach | Lista bebidas aprobadas pendientes; el coach solo ve sus clases. |
 | `GET /api/pagos/historial/` | Socio | Historial propio con detalles serializados. |
 | `GET /api/pagos/duena/` | Duena | Listado de pagos y detalles. |
-| `GET /api/pagos/duena/{pago_id}/documento/` | Duena | Consulta el comprobante original del pago. |
+| `GET /api/pagos/duena/{pago_id}/documento/` | Duena | Devuelve el comprobante de transferencia o, si el pago no es transferencia, la boleta. |
+| `GET /api/pagos/duena/{pago_id}/boleta/` | Duena | Descarga la boleta asociada al pago, si existe. |
 | `GET /api/pagos/socio/{pago_id}/boleta/` | Socio titular | Consulta la boleta de su pago. |
+
+Las respuestas CORS exponen `Content-Disposition` para que React pueda usar el
+nombre enviado al descargar boletas o comprobantes. Esto no amplia los origenes
+permitidos: se mantienen `CORS_ALLOWED_ORIGINS` (en cloud, la lista definida
+por el entorno del servidor); no se habilita acceso desde cualquier origen.
 
 Bebida serializada: `id`, `nombre`, `precio_clp`, `stock`, `activa`,
 `fecha_actualizacion`.
@@ -221,7 +235,7 @@ Compra independiente:
 }
 ```
 
-`metodo_pago` admite `EFECTIVO`, `TARJETA` o `TRANSFERENCIA`. Para
+`metodo_pago` admite `EFECTIVO_TARJETA`, `TRANSFERENCIA`, `EFECTIVO` o `TARJETA`. Para
 transferencia, `comprobante` es obligatorio. `bebidas` requiere al menos una
 linea y cada linea requiere `precio_unitario_esperado`; `total_esperado` es
 obligatorio y debe ser la suma de los precios vigentes por sus cantidades. En
@@ -267,11 +281,74 @@ Resolver pago:
 transferencia debe existir el comprobante de la transferencia original. La
 boleta admite imagen JPG/JPEG/PNG/WEBP o PDF hasta 10 MB.
 
+El listado de la duena conserva una fila por intento y sus detalles historicos.
+Cada pago incluye `nombre_socio` (socio o asistente), `asistente_externo`
+(`null` o `{id, nombre, apellido, telefono, clase}`), `estado`,
+`metodo_pago`, `monto`, `tiene_comprobante`, `tiene_boleta` y `detalles`,
+incluyendo precio unitario/subtotal historicos. Los documentos se consultan
+por pago en `GET /api/pagos/duena/{pago_id}/documento/`; cada intento conserva
+sus propios archivos.
+
+La boleta histórica se descarga por separado con
+`GET /api/pagos/duena/{pago_id}/boleta/`, autorizado exclusivamente para
+usuarios `DUENA`. La respuesta HTTP 200 es el archivo binario original, con
+`Content-Type` inferido de su nombre y
+`Content-Disposition: inline; filename="<nombre>"`. Se conservan los formatos
+admitidos al aprobar: JPG/JPEG, PNG, WEBP o PDF, hasta 10 MB. La ruta lee
+únicamente el campo `boleta`, incluso para pagos por transferencia; no devuelve
+el comprobante de transferencia. Si el pago no existe, no tiene boleta o el
+archivo privado no está disponible, responde HTTP 404 con un mensaje
+comprensible. La ruta existente
+`GET /api/pagos/socio/{pago_id}/boleta/` se mantiene para que cada socio
+consulte sus propios pagos aprobados. La ruta de la dueña
+`GET /api/pagos/duena/{pago_id}/documento/` conserva su comportamiento: para
+transferencias devuelve el comprobante; para los demás métodos devuelve la
+boleta si está adjunta.
+
 Entrega: `POST /api/pagos/detalles/{id}/entregar/` con `{}`. No requiere
 multipart. Responde el `PagoDetalleSerializer` con
 `estado_entrega: "ENTREGADA"` y `cantidad_entregada` actualizado. Segundo
 intento, pago no aprobado, producto no bebida o reembolso pendiente devuelve
 HTTP 400. Coaches solo entregan productos asociados a sus propias clases.
+
+Consulta de entregas: `GET /api/pagos/entregas/pendientes/`. Responde una lista
+con:
+
+```json
+{
+  "detalle_id": 120,
+  "bebida_id": 3,
+  "producto": "Agua",
+  "cantidad_pendiente": 2,
+  "cliente": {"tipo": "SOCIO", "id": 8, "nombre": "Socio Ejemplo"},
+  "clase_id": null,
+  "clase_nombre": null,
+  "estado_pago": "APROBADO",
+  "estado_entrega": "PENDIENTE_ENTREGA"
+}
+```
+
+`cliente` identifica un socio o asistente externo (incluye su teléfono).
+`clase_id` y `clase_nombre` son null en compras independientes. La duena ve
+todas las bebidas pendientes, incluidas las compras independientes; el coach
+solo ve detalles asociados a sus clases. Puede entregar con `detalle_id` usando
+el endpoint existente. La consulta no expone comprobantes ni historial
+financiero general al coach.
+
+La respuesta de `GET /api/pagos/{pago_id}/detalles/` es un arreglo JSON
+de conceptos, no un objeto envolvente. Si no hay conceptos devuelve `[]`.
+Android debe deserializar una lista.
+
+En `GET /api/pagos/{pago_id}/detalles/`, la duena recibe por concepto
+`cantidad_comprada`, `cantidad_entregada`, `cantidad_reembolsada` (confirmada),
+`cantidad_reembolso_pendiente`, `cantidad_reembolsable`,
+`precio_unitario_historico`, `monto_maximo_reembolsable`, `elegible_reembolso`,
+`reembolsos_pendientes`, `reembolsos_confirmados` y
+`credito_clase_particular` (null si no aplica). El crédito incluye `id`,
+`categoria`, `categoria_nombre`, `estado`, `disponible_para_reembolso`,
+`monto_maximo_reembolsable` y sus reembolsos pendientes/confirmados. Estos
+campos informan la disponibilidad; `POST /api/pagos/reembolsos/` conserva las
+validaciones definitivas en Django.
 
 ## Asistentes externos
 
@@ -279,7 +356,15 @@ HTTP 400. Coaches solo entregan productos asociados a sus propias clases.
 | --- | --- | --- |
 | `POST /api/pagos/asistentes-externos/` | Duena o coach asignado | Registra persona, pago de clase y bebidas opcionales. |
 | `GET /api/pagos/asistentes-externos/listado/?clase_id=12` | Duena o coach | Consulta registros; coach solo ve sus clases. `clase_id` es opcional. |
-| `POST /api/pagos/asistentes-externos/{id}/asistencia/` | Duena o coach asignado | `{"asistencia":"ASISTIO"}` o `NO_ASISTIO`, con pago aprobado y dentro del horario. |
+| `POST /api/pagos/asistentes-externos/{id}/asistencia/` | Duena o coach asignado | `{"asistencia":"ASISTIO"}` o `NO_ASISTIO`, con pago pendiente o aprobado y dentro del horario. |
+| `POST /api/pagos/asistentes-externos/{id}/regularizar/` | Solo duena | Crea un intento nuevo para una asistencia cuyo pago original fue rechazado. |
+| `POST /api/pagos/duena/{pago_id}/resolver/` | Solo duena | Aprueba o rechaza el pago; el coach no puede resolverlo. |
+
+La asistencia es independiente de la aprobación administrativa: se permite
+registrarla para una clase activa desde una hora antes de su inicio y hasta 20
+minutos después, una sola vez y por la duena o el coach asignado. `ASISTIO`
+registra la presencia real; no aprueba el pago ni habilita la entrega de
+bebidas. Un pago rechazado no permite registrar una asistencia nueva.
 
 Solicitud:
 
@@ -330,6 +415,7 @@ Respuesta HTTP 201:
     "responsable_nombre": "Coach Ejemplo",
     "asistencia": "PENDIENTE",
     "estado_registro": "ACTIVO",
+    "pendiente_regularizacion_administrativa": false,
     "fecha_registro_asistencia": null,
     "fecha_registro": "2026-12-27T12:00:00-03:00"
   },
@@ -338,8 +424,42 @@ Respuesta HTTP 201:
 }
 ```
 
-Un registro activo con pago pendiente ocupa cupo; si no queda cupo, se responde
-HTTP 400.
+Todo registro externo activo ocupa cupo, con independencia del estado
+administrativo del pago. Si no queda cupo, se responde HTTP 400.
+
+`pendiente_regularizacion_administrativa` es `true` si se conserva una
+asistencia `ASISTIO`, el pago original fue rechazado y no existe un intento
+asociado aprobado. Crear otro intento no quita el aviso; solo se quita cuando
+la duena aprueba un pago válido.
+
+Regularización:
+
+```json
+{"metodo_pago": "EFECTIVO"}
+```
+
+`metodo_pago` admite `EFECTIVO_TARJETA`, `TRANSFERENCIA`, `EFECTIVO` o `TARJETA`. Transferencia
+requiere `comprobante` multipart con las validaciones vigentes (imagen
+JPG/PNG/WEBP hasta 10 MB); efectivo/tarjeta no admiten ese campo. La respuesta
+HTTP 201 es el objeto del nuevo pago en estado `PENDIENTE`, con los datos del
+asistente externo y un detalle de clase. El monto y precio unitario se copian
+del detalle histórico original; no se recalculan con el precio vigente. La
+duena resuelve el nuevo pago con `POST /api/pagos/duena/{pago_id}/resolver/`,
+usando las mismas reglas de boleta/comprobante. El endpoint registra el intento
+para revisión; no realiza cobros ni transferencias.
+
+Cada intento crea un pago separado enlazado al mismo asistente mediante su
+detalle de clase. Se conserva el pago original, sus documentos y motivo; no se
+crea otra asistencia ni se ocupa otro cupo. Se rechaza un intento si ya existe
+un pago aprobado o un intento pendiente. Si el intento se rechaza, se conserva
+la asistencia y se permite otro intento posterior; todos permanecen en
+`GET /api/pagos/duena/`. La regularización solo agrega la clase: no copia
+bebidas cuyo stock ya se liberó. La aprobación no entrega bebidas
+automáticamente; siguen requiriendo pago aprobado y entrega explícita.
+
+El rechazo del pago original después de una asistencia conserva el registro
+activo y el cupo histórico. Los pagos rechazados no son ingresos; aprobar una
+regularización contabiliza solo el nuevo pago aprobado y no duplica asistencia.
 
 ## Reembolsos
 
@@ -450,8 +570,11 @@ credito/unidades; confirmar no realiza transferencias bancarias automaticas.
   "fecha_fin": "2026-12-27",
   "socios_inscritos": 24,
   "asistentes_externos": 3,
+  "asistentes_externos_pagos_pendientes": 1,
   "asistentes_externos_pagos_aprobados": 2,
-  "asistentes_externos_asistieron": 1,
+  "asistentes_externos_pagos_rechazados": 1,
+  "asistentes_externos_pendientes_regularizacion": 1,
+  "asistentes_externos_asistieron": 2,
   "asistencias": 18,
   "inasistencias": 2,
   "cancelaciones": 4,
@@ -483,6 +606,17 @@ credito/unidades; confirmar no realiza transferencias bancarias automaticas.
 }
 ```
 
+`asistentes_externos` cuenta registros activos; los contadores de pagos
+pendientes/aprobados/rechazados se calculan por fecha de clase e incluyen cada
+intento asociado, incluso los de registros cancelados. Un asistente puede
+aparecer en más de un estado financiero si tuvo varios intentos.
+`asistentes_externos_asistieron`, `asistencias`,
+`inasistencias`, el gráfico y el ranking reflejan asistencia, sin filtrar por
+estado de pago. `asistentes_externos_pendientes_regularizacion` cuenta casos
+con asistencia real, pago original rechazado y sin intento aprobado. Los
+ingresos se calculan por cada pago aprobado; los rechazados quedan excluidos y
+los ingresos netos descuentan solo reembolsos confirmados.
+
 Socios activos/inscritos se cuentan por ID unico, no por membresia/reserva. Las
 cancelaciones no se suman a inasistencias; creditos no son ingresos. Ingresos
 brutos son pagos aprobados; ingresos netos restan reembolsos confirmados.
@@ -495,6 +629,95 @@ configurados y ocupacion agregada de reservas y asistentes externos. El
 catalogo `GET /api/clases/tipos/` y `GET /api/clases/horarios/` es visible para
 coach/duena; solo duena puede cambiarlo. Para tipo musculacion sin cupo
 predeterminado, la creacion de clase debe enviar `cupos` explicitamente.
+
+### Enrolamiento facial de socios
+
+El enrolamiento usa `/api/usuarios/enrolamiento-facial/` y es distinto de los
+endpoints de asistencia facial descritos mas abajo. Solo usuarios autenticados
+con rol `DUENA` pueden consultar condiciones, generar desafios o completar el
+enrolamiento. El socio debe tener consentimiento facial otorgado, confirmado y
+vigente; Django verifica esas condiciones y conserva cifrado el vector
+biometrico. Las imagenes y fotogramas recibidos se procesan para validar y no se
+guardan como archivos historicos.
+
+| Metodo y URL | Solicitud | Respuesta |
+| --- | --- | --- |
+| `GET /api/usuarios/enrolamiento-facial/` | Sin query, o `?socio_id={id}` | HTTP 200; consulta general o condiciones del socio. |
+| `POST /api/usuarios/enrolamiento-facial/` | Multipart `accion=generar_desafio`, `socio_id` | HTTP 200 con desafio vigente. |
+| `POST /api/usuarios/enrolamiento-facial/` | Multipart `socio_id`, `token_desafio`, `imagen` y 5-30 archivos `fotogramas` repetidos | HTTP 201 al completar el enrolamiento. |
+
+La consulta por socio devuelve `socio_id`, `socio`, `tiene_registro`,
+`consentimiento_valido`, `cumple_condiciones_previas`,
+`enrolamiento_disponible`, `activo`, `motivos` y `detalle`. Sin `socio_id`,
+devuelve `mensaje`, `enrolamiento_disponible` y `detalle`.
+
+Al generar el desafio, el servidor devuelve HTTP 200:
+
+```json
+{
+  "token_desafio": "<token firmado>",
+  "direccion": "IZQUIERDA_IMAGEN",
+  "lado": "derecha",
+  "vigencia_segundos": 180,
+  "secuencia": [
+    {"ojos": "ABIERTOS", "cabeza": "FRENTE"},
+    {"ojos": "CERRADOS", "cabeza": "FRENTE"},
+    {"ojos": "ABIERTOS", "cabeza": "FRENTE"},
+    {"ojos": "ABIERTOS", "cabeza": "IZQUIERDA_IMAGEN"},
+    {"ojos": "ABIERTOS", "cabeza": "FRENTE"}
+  ],
+  "instrucciones": [
+    "Mira directamente a la cámara con los ojos abiertos.",
+    "Cierra completamente ambos ojos.",
+    "Abre ambos ojos y mira de frente.",
+    "Gira suavemente la cabeza hacia tu derecha.",
+    "Vuelve a mirar directamente a la cámara."
+  ]
+}
+```
+
+`direccion` puede ser `IZQUIERDA_IMAGEN` o `DERECHA_IMAGEN`; `lado` e
+`instrucciones` corresponden al desafio generado. El cliente sigue el orden de
+`secuencia`, captura automaticamente un fotograma por accion y toma la foto
+final al completar el retorno frontal. La solicitud final es multipart con
+`socio_id` (ID numerico), `token_desafio` (el token recibido), `imagen` (foto
+final) y el campo `fotogramas` repetido una vez por archivo y en orden. No se
+envia un campo para activar/desactivar la prueba: la obligatoriedad se decide
+solo con configuracion del servidor.
+
+Limites validados por Django:
+
+* Foto final `imagen`: JPG/JPEG o PNG, maximo 5 MB y 12.000.000 pixeles.
+* Cada `fotograma`: JPG/JPEG o PNG, maximo 1 MB y 12.000.000 pixeles.
+* Secuencia: minimo 5 y maximo 30 fotogramas, con un total maximo de 15 MB.
+* El desafio vence a los 180 segundos. Esta firmado y ligado al socio, la
+  duena que lo genero y la fecha de confirmacion del consentimiento. Un desafio
+  vencido, alterado, de otro responsable/socio o ya consumido se rechaza.
+
+Respuesta exitosa del enrolamiento (HTTP 201):
+
+```json
+{
+  "mensaje": "Enrolamiento facial realizado correctamente.",
+  "socio_id": 19,
+  "socio": "Nombre Apellido",
+  "activo": true,
+  "reconocimiento_facial_habilitado": true,
+  "fecha_enrolamiento": "2026-12-27T12:00:00-03:00",
+  "enrolamiento_disponible": false
+}
+```
+
+Sin consentimiento vigente, con campos o archivos invalidos, secuencia
+incorrecta, desafio vencido/reutilizado o enrolamiento no disponible, se
+responde HTTP 400 con `{"error":"..."}`. Un rol no autorizado recibe HTTP 403
+y un socio inexistente/inactivo HTTP 404.
+
+La obligatoriedad es de servidor: `config.settings` y
+`config.settings_test` la habilitan. En `config.settings_cloud` permanece
+deshabilitada por defecto y solo se activa definiendo en el entorno servidor
+`ENROLAMIENTO_PRUEBA_VIDA_OBLIGATORIA=true`; no se cambia la configuracion
+productiva en esta entrega.
 
 QR:
 
@@ -642,3 +865,27 @@ Una prueba de vida rechazada conserva una respuesta con codigo propio:
   "mensaje": "No hay suficientes fotogramas para validar la prueba de vida."
 }
 ```
+
+
+## Exportación Excel del historial de pagos (dueña)
+
+`GET /api/pagos/exportar-excel/` conserva los filtros opcionales
+`fecha_inicio` y `fecha_fin` (AAAA-MM-DD) y devuelve un archivo XLSX.
+Las tres hojas se filtran por la fecha del pago original, en hora local:
+
+- `Historial de pagos`: una fila por pago, monto histórico, estado, concepto,
+  ingresos brutos aprobados, reembolsos confirmados y pendientes, ingresos netos
+  y estado de reembolso. Los pagos pendientes, rechazados o cancelados no son ingresos.
+- `Detalle de pagos`: conceptos, precios y cantidades históricos, estado de entrega.
+  En pagos históricos sin conceptos registrados no se inventan precios ni cantidades.
+- `Reembolsos`: una fila por solicitud vinculada a cada pago filtrado, incluso si
+  la solicitud o resolución ocurrió fuera del rango de fechas. Incluye identificadores,
+  concepto, cantidad, monto, motivo, método, estado, fechas, responsables y presencia
+  de comprobante. No incluye archivos privados ni enlaces directos al almacenamiento.
+
+Solo los reembolsos CONFIRMADO descuentan el ingreso del pago original;
+los pendientes y rechazados no lo descuentan. No se crean pagos ni reembolsos
+al exportar. Los montos son numéricos en CLP y la fecha se guarda como fecha Excel.
+El listado `GET /api/pagos/duena/` también expone los campos de solo lectura
+`monto_reembolsado_confirmado` y `estado_reembolso`, con las mismas reglas
+que el historial de pagos del socio.

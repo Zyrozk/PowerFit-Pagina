@@ -67,10 +67,6 @@ class ClaseViewSet(viewsets.ModelViewSet):
             externos_ocupados=Count(
                 "asistentes_externos",
                 filter=Q(
-                    asistentes_externos__pago__estado__in=[
-                        "PENDIENTE",
-                        "APROBADO",
-                    ],
                     asistentes_externos__estado_registro="ACTIVO",
                 ),
                 distinct=True,

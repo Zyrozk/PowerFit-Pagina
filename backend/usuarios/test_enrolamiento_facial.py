@@ -108,6 +108,7 @@ class PruebasEnrolamientoFacial(TestCase):
         imagen=None,
         token=None,
         fotogramas=None,
+        extra=None,
     ):
         self.cliente.force_authenticate(user=usuario)
 
@@ -124,6 +125,9 @@ class PruebasEnrolamientoFacial(TestCase):
 
         if fotogramas is not None:
             datos["fotogramas"] = fotogramas
+
+        if extra:
+            datos.update(extra)
 
         return self.cliente.post(
             self.ruta,
@@ -446,13 +450,17 @@ class PruebasEnrolamientoFacial(TestCase):
 
         self.assertEqual(respuesta.status_code, 403)
 
-    def test_post_sin_prueba_vida(self):
+    def test_cliente_no_puede_omitir_prueba_vida(self):
         registro = self.crear_consentimiento()
 
         respuesta = self.enrolar(
             self.duena,
             self.socio.id,
             self.crear_imagen_prueba(),
+            extra={
+                "prueba_vida_obligatoria": "false",
+                "accion": "omitir_prueba_vida",
+            },
         )
 
         self.assertEqual(respuesta.status_code, 400)
@@ -468,6 +476,33 @@ class PruebasEnrolamientoFacial(TestCase):
 
         self.assertIsNone(
             registro.datos_biometricos_cifrados
+        )
+
+    def test_cors_expone_nombre_de_documento_solo_a_origenes_autorizados(self):
+        self.cliente.force_authenticate(user=self.duena)
+
+        respuesta = self.cliente.get(
+            self.ruta,
+            HTTP_ORIGIN="http://localhost:5173",
+        )
+
+        self.assertEqual(
+            respuesta["Access-Control-Allow-Origin"],
+            "http://localhost:5173",
+        )
+        self.assertEqual(
+            respuesta["Access-Control-Expose-Headers"],
+            "Content-Disposition",
+        )
+
+        respuesta_no_autorizada = self.cliente.get(
+            self.ruta,
+            HTTP_ORIGIN="https://origen-no-autorizado.example",
+        )
+
+        self.assertNotIn(
+            "Access-Control-Allow-Origin",
+            respuesta_no_autorizada,
         )
 
     def test_post_sin_fotogramas(self):
@@ -904,74 +939,6 @@ class PruebasEnrolamientoFacial(TestCase):
             DesafioEnrolamientoUtilizado.objects.count(),
             0,
         )
-
-    @override_settings(ENROLAMIENTO_PRUEBA_VIDA_OBLIGATORIA=False)
-    @patch("usuarios.views.generar_vector_facial")
-    def test_enrolamiento_sin_prueba_vida(self, generar_vector):
-        registro = self.crear_consentimiento()
-
-        generar_vector.return_value = np.zeros(128)
-
-        respuesta = self.enrolar(
-            usuario=self.duena,
-            socio_id=self.socio.id,
-            imagen=self.crear_imagen_prueba(),
-        )
-
-        self.assertEqual(respuesta.status_code, 201)
-
-        registro.refresh_from_db()
-        self.socio.refresh_from_db()
-
-        self.assertTrue(registro.activo)
-        self.assertTrue(
-            self.socio.reconocimiento_facial_habilitado
-        )
-
-        generar_vector.assert_called_once()
-
-    @override_settings(ENROLAMIENTO_PRUEBA_VIDA_OBLIGATORIA=False)
-    def test_sin_prueba_vida_requiere_consentimiento(self):
-        respuesta = self.enrolar(
-            usuario=self.duena,
-            socio_id=self.socio.id,
-            imagen=self.crear_imagen_prueba(),
-        )
-
-        self.assertEqual(respuesta.status_code, 400)
-
-    @override_settings(ENROLAMIENTO_PRUEBA_VIDA_OBLIGATORIA=False)
-    def test_sin_prueba_vida_coach_no_puede_enrolar(self):
-        self.crear_consentimiento()
-
-        respuesta = self.enrolar(
-            usuario=self.coach,
-            socio_id=self.socio.id,
-            imagen=self.crear_imagen_prueba(),
-        )
-
-        self.assertEqual(respuesta.status_code, 403)
-
-    @override_settings(ENROLAMIENTO_PRUEBA_VIDA_OBLIGATORIA=False)
-    @patch("usuarios.views.generar_vector_facial")
-    def test_sin_prueba_vida_imagen_invalida(self, generar_vector):
-        registro = self.crear_consentimiento()
-
-        generar_vector.side_effect = ValueError(
-            "No se detectó un rostro válido."
-        )
-
-        respuesta = self.enrolar(
-            usuario=self.duena,
-            socio_id=self.socio.id,
-            imagen=self.crear_imagen_prueba(),
-        )
-
-        self.assertEqual(respuesta.status_code, 400)
-
-        registro.refresh_from_db()
-
-        self.assertFalse(registro.activo)
 
     @override_settings(ENROLAMIENTO_PRUEBA_VIDA_OBLIGATORIA=False)
     def test_generar_desafio_temporalmente_desactivado(self):

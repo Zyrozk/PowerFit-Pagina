@@ -5,7 +5,21 @@ from django.db import transaction
 from rest_framework.exceptions import ValidationError
 from PIL import Image, UnidentifiedImageError
 
-from .models import Bebida, PagoDetalle
+from .models import Bebida, Pago, PagoDetalle
+
+
+METODOS_PAGO_NUEVOS = frozenset(
+    (
+        Pago.MetodoPago.EFECTIVO_TARJETA,
+        Pago.MetodoPago.TRANSFERENCIA,
+        Pago.MetodoPago.EFECTIVO,
+        Pago.MetodoPago.TARJETA,
+    )
+)
+
+
+def normalizar_metodo_pago_nuevo(metodo):
+    return metodo if isinstance(metodo, str) else None
 
 
 class PreciosActualizadosError(ValidationError):
@@ -290,7 +304,7 @@ def cambiar_estado_pago_producto(pago, decision, motivo=""):
     from .models import AsistenteExterno, Pago
 
     detalles = list(
-        PagoDetalle.objects.select_for_update()
+        PagoDetalle.objects.select_for_update(of=("self",))
         .filter(pago=pago)
         .select_related("bebida", "reserva")
         .order_by("pk")
@@ -319,13 +333,20 @@ def cambiar_estado_pago_producto(pago, decision, motivo=""):
                 detalle.tipo == PagoDetalle.TipoConcepto.BEBIDA
                 and detalle.estado_entrega == "PENDIENTE_PAGO"
             ):
-                detalle.bebida.stock += detalle.cantidad
-                detalle.bebida.save(update_fields=["stock", "fecha_actualizacion"])
+                bebida = Bebida.objects.select_for_update().get(
+                    pk=detalle.bebida_id,
+                )
+                bebida.stock += detalle.cantidad
+                bebida.save(update_fields=["stock", "fecha_actualizacion"])
                 detalle.estado_entrega = "ANULADA"
                 detalle.save(update_fields=["estado_entrega"])
         if pago.tipo_pago == Pago.TipoPago.ASISTENTE_EXTERNO:
-            AsistenteExterno.objects.filter(pago=pago).update(
-                estado_registro=AsistenteExterno.EstadoRegistro.CANCELADO
+            AsistenteExterno.objects.filter(
+                pago=pago,
+            ).exclude(
+                asistencia=AsistenteExterno.Asistencia.ASISTIO,
+            ).update(
+                estado_registro=AsistenteExterno.EstadoRegistro.CANCELADO,
             )
-    pago.save(update_fields=["estado", "motivo_rechazo"])
+    pago.save(update_fields=["estado", "motivo_rechazo", "boleta"])
     return pago

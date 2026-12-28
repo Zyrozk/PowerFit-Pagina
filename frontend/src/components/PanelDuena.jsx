@@ -40,8 +40,8 @@ function PanelDuena({
             <h3>Historial de pagos</h3>
 
             <p>
-              Consulta los pagos de los socios, filtra por fechas
-              y exporta los registros a Excel.
+              Consulta pagos de socios y asistentes externos, revisa
+              reembolsos, filtra fechas y exporta a Excel.
             </p>
 
             <button

@@ -1,37 +1,37 @@
 from datetime import date, datetime, time, timedelta
+from io import BytesIO
 
+from django.db import transaction
+from django.db.models import Exists, F, IntegerField, OuterRef, Q, Subquery, Sum, Value
+from django.db.models.functions import Coalesce
+from django.http import HttpResponse, FileResponse
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from rest_framework import generics, permissions
+from rest_framework import generics, parsers, permissions
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
-
-from .models import Pago
-from .serializers import PagoSerializer, PagoDuenaSerializer
-
-from io import BytesIO
-
-from django.http import HttpResponse, FileResponse
-from django.shortcuts import get_object_or_404
 from rest_framework.views import APIView
-from openpyxl import Workbook
-from openpyxl.styles import Font, PatternFill
-from rest_framework import parsers
-from django.db import transaction
-from django.db.models import Sum
 
 from clases.models import Clase
 from membresias.models import CreditoClaseParticular, Reserva
-from .models import Bebida, PagoDetalle, Reembolso, AsistenteExterno
+
+from .models import AsistenteExterno, Bebida, Pago, PagoDetalle, Reembolso
+from .exportacion_excel import construir_historial_excel
+from .serializers import PagoDuenaSerializer, PagoSerializer
 from .serializers_productos import (
     AsistenteExternoSerializer,
+    BebidaPendienteEntregaSerializer,
     BebidaSerializer,
+    PagoDetalleDuenaSerializer,
     PagoDetalleSerializer,
     ReembolsoSerializer,
 )
 from .services import (
+    METODOS_PAGO_NUEVOS,
     agregar_bebidas_al_pago,
     cambiar_estado_pago_producto,
+    normalizar_metodo_pago_nuevo,
     parsear_bebidas,
     validar_importes_compra,
     validar_comprobante_transferencia,
@@ -71,6 +71,8 @@ class HistorialPagosView(generics.ListAPIView):
 
         pagos = Pago.objects.select_related("socio").prefetch_related(
             "detalles__bebida",
+            "detalles__asistente_externo__clase",
+            "asistentes_externos__clase",
             "reembolsos__detalle__bebida",
             "reembolsos__detalle__asistente_externo__clase",
             "reembolsos__credito",
@@ -130,72 +132,17 @@ class ExportarPagosExcelView(HistorialPagosView):
     permission_classes = [IsAuthenticated, EsDuena]
 
     def get(self, request, *args, **kwargs):
-        pagos = self.get_queryset()
+        pagos = self.get_queryset().select_related("membresia").prefetch_related(
+            "detalles__clase",
+            "reembolsos__detalle__clase",
+            "reembolsos__duena",
+            "reembolsos__resuelto_por",
+        )
 
-        libro = Workbook()
-        hoja = libro.active
-        hoja.title = "Historial de pagos"
+        def fecha_local(valor):
+            return timezone.localtime(valor).replace(tzinfo=None) if valor else None
 
-        encabezados = [
-            "ID",
-            "Socio",
-            "Tipo de pago",
-            "Método de pago",
-            "Monto (CLP)",
-            "Estado",
-            "Fecha de pago",
-        ]
-
-        hoja.append(encabezados)
-
-        for celda in hoja[1]:
-            celda.font = Font(color="FFFFFF", bold=True)
-            celda.fill = PatternFill(
-                start_color="198754",
-                end_color="198754",
-                fill_type="solid"
-            )
-
-        for pago in pagos:
-            fecha_local = timezone.localtime(pago.fecha_pago)
-            if pago.socio_id:
-                nombre_socio = pago.socio.get_full_name() or pago.socio.username
-            else:
-                externo = pago.asistentes_externos.first()
-                nombre_socio = (
-                    f"{externo.nombre} {externo.apellido}"
-                    if externo else "Asistente externo"
-                )
-
-            hoja.append([
-                pago.id,
-                nombre_socio,
-                pago.get_tipo_pago_display(),
-                pago.get_metodo_pago_display(),
-                pago.monto,
-                pago.get_estado_display(),
-                fecha_local.strftime("%d-%m-%Y %H:%M"),
-            ])
-
-        anchos = {
-            "A": 10,
-            "B": 30,
-            "C": 22,
-            "D": 25,
-            "E": 18,
-            "F": 16,
-            "G": 22,
-        }
-
-        for columna, ancho in anchos.items():
-            hoja.column_dimensions[columna].width = ancho
-
-        hoja.freeze_panes = "A2"
-        hoja.auto_filter.ref = hoja.dimensions
-
-        for fila in hoja.iter_rows(min_row=2):
-            fila[4].number_format = '"$"#,##0'
-
+        libro = construir_historial_excel(pagos, fecha_local)
         archivo = BytesIO()
         libro.save(archivo)
         archivo.seek(0)
@@ -230,6 +177,12 @@ class PagosDuenaView(generics.ListAPIView):
         return (
             Pago.objects
             .select_related("socio")
+            .prefetch_related(
+                "detalles__bebida",
+                "detalles__asistente_externo__clase",
+                "asistentes_externos__clase",
+                "reembolsos",
+            )
             .order_by("-fecha_pago")
         )
 
@@ -268,6 +221,33 @@ class DocumentoPagoDuenaView(APIView):
         )
 
 
+class BoletaPagoDuenaView(APIView):
+    permission_classes = [IsAuthenticated, EsDuena]
+
+    def get(self, request, pago_id):
+        pago = get_object_or_404(Pago, id=pago_id)
+        if not pago.boleta:
+            return HttpResponse(
+                "Este pago no tiene una boleta adjunta.",
+                status=404,
+            )
+
+        try:
+            archivo = pago.boleta.open("rb")
+        except (FileNotFoundError, OSError):
+            return HttpResponse(
+                "No se encontró el archivo solicitado.",
+                status=404,
+            )
+
+        nombre_archivo = pago.boleta.name.rsplit("/", 1)[-1]
+        return FileResponse(
+            archivo,
+            as_attachment=False,
+            filename=nombre_archivo,
+        )
+
+
 class BebidasView(generics.ListAPIView):
     permission_classes = [IsAuthenticated]
     serializer_class = BebidaSerializer
@@ -289,11 +269,25 @@ class DetallesPagoView(APIView):
             raise PermissionDenied("No puedes consultar detalles de otro pago.")
         if request.user.rol not in ("SOCIO", "DUENA"):
             raise PermissionDenied("No tienes permiso para consultar los detalles del pago.")
+        detalles = pago.detalles.select_related(
+            "bebida",
+            "clase",
+            "pago__credito_clase_particular",
+            "asistente_externo__clase",
+        ).prefetch_related(
+            "reembolsos",
+            "pago__reembolsos",
+            "pago__detalles",
+            "pago__credito_clase_particular__reembolsos",
+            "pago__credito_clase_particular__reservas",
+        ).order_by("id")
+        serializer_class = (
+            PagoDetalleDuenaSerializer
+            if request.user.rol == "DUENA"
+            else PagoDetalleSerializer
+        )
         return Response(
-            PagoDetalleSerializer(
-                pago.detalles.select_related("bebida", "clase").order_by("id"),
-                many=True,
-            ).data
+            serializer_class(detalles, many=True).data
         )
 
 
@@ -338,14 +332,12 @@ class ComprarBebidasView(APIView):
         items = parsear_bebidas(
             request.data.get("bebidas", request.data.get("bebidas_json"))
         )
-        metodo = request.data.get("metodo_pago")
+        metodo = normalizar_metodo_pago_nuevo(
+            request.data.get("metodo_pago")
+        )
         if not items:
             raise ValidationError({"bebidas": "Debes seleccionar al menos una bebida."})
-        if metodo not in (
-            Pago.MetodoPago.EFECTIVO,
-            Pago.MetodoPago.TARJETA,
-            Pago.MetodoPago.TRANSFERENCIA,
-        ):
+        if metodo not in METODOS_PAGO_NUEVOS:
             raise ValidationError({"metodo_pago": "Método de pago inválido."})
 
         comprobante = request.FILES.get("comprobante")
@@ -465,7 +457,7 @@ class DetalleEntregaView(APIView):
             raise PermissionDenied("Solo la dueña o un coach pueden registrar entregas.")
         with transaction.atomic():
             detalle = (
-                PagoDetalle.objects.select_for_update()
+                PagoDetalle.objects.select_for_update(of=("self",))
                 .select_related("pago", "clase", "reserva__clase", "asistente_externo__clase")
                 .filter(pk=detalle_id)
                 .first()
@@ -510,6 +502,77 @@ class DetalleEntregaView(APIView):
         return Response(PagoDetalleSerializer(detalle).data)
 
 
+class BebidasPendientesEntregaView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if request.user.rol not in ("DUENA", "COACH"):
+            raise PermissionDenied(
+                "Solo la duena o un coach pueden consultar entregas pendientes."
+            )
+
+        unidades_reembolsadas = Reembolso.objects.filter(
+            detalle_id=OuterRef("pk"),
+            estado=Reembolso.Estado.CONFIRMADO,
+        ).values("detalle_id").annotate(
+            total=Sum("cantidad")
+        ).values("total")[:1]
+        tiene_reembolso_pendiente = Reembolso.objects.filter(
+            detalle_id=OuterRef("pk"),
+            estado=Reembolso.Estado.PENDIENTE,
+        )
+        queryset = PagoDetalle.objects.select_related(
+            "pago__socio",
+            "bebida",
+            "clase",
+            "reserva__clase",
+            "reserva__socio",
+            "asistente_externo__clase",
+        ).filter(
+            tipo=PagoDetalle.TipoConcepto.BEBIDA,
+            pago__estado=Pago.EstadoPago.APROBADO,
+            estado_entrega="PENDIENTE_ENTREGA",
+        ).annotate(
+            cantidad_reembolsada=Coalesce(
+                Subquery(unidades_reembolsadas, output_field=IntegerField()),
+                Value(0),
+            ),
+        ).annotate(
+            cantidad_pendiente=(
+                F("cantidad")
+                - F("cantidad_entregada")
+                - F("cantidad_reembolsada")
+            ),
+        ).filter(
+            cantidad_pendiente__gt=0,
+        ).filter(
+            ~Exists(tiene_reembolso_pendiente),
+        )
+
+        if request.user.rol == "COACH":
+            queryset = queryset.filter(
+                Q(
+                    asistente_externo__isnull=False,
+                    asistente_externo__clase__coach_id=request.user.pk,
+                )
+                | Q(
+                    asistente_externo__isnull=True,
+                    reserva__isnull=False,
+                    reserva__clase__coach_id=request.user.pk,
+                )
+                | Q(
+                    asistente_externo__isnull=True,
+                    reserva__isnull=True,
+                    clase__coach_id=request.user.pk,
+                )
+            )
+
+        queryset = queryset.order_by("pago__fecha_pago", "pk")
+        return Response(
+            BebidaPendienteEntregaSerializer(queryset, many=True).data
+        )
+
+
 class RegistrarAsistenteExternoView(APIView):
     permission_classes = [IsAuthenticated]
     parser_classes = [parsers.MultiPartParser, parsers.FormParser, parsers.JSONParser]
@@ -522,18 +585,16 @@ class RegistrarAsistenteExternoView(APIView):
         apellido = (request.data.get("apellido") or "").strip()
         telefono = (request.data.get("telefono") or "").strip()
         clase_id = request.data.get("clase_id")
-        metodo = request.data.get("metodo_pago")
+        metodo = normalizar_metodo_pago_nuevo(
+            request.data.get("metodo_pago")
+        )
         bebidas = parsear_bebidas(
             request.data.get("bebidas", request.data.get("bebidas_json"))
         )
 
         if not nombre or not apellido or not telefono:
             raise ValidationError("Nombre, apellido y teléfono son obligatorios.")
-        if metodo not in (
-            Pago.MetodoPago.EFECTIVO,
-            Pago.MetodoPago.TARJETA,
-            Pago.MetodoPago.TRANSFERENCIA,
-        ):
+        if metodo not in METODOS_PAGO_NUEVOS:
             raise ValidationError({"metodo_pago": "Método de pago inválido."})
 
         comprobante = request.FILES.get("comprobante")
@@ -561,10 +622,6 @@ class RegistrarAsistenteExternoView(APIView):
                 estado__in=["CONFIRMADA", "PENDIENTE"]
             ).count() + AsistenteExterno.objects.filter(
                 clase=clase,
-                pago__estado__in=[
-                    Pago.EstadoPago.PENDIENTE,
-                    Pago.EstadoPago.APROBADO,
-                ],
                 estado_registro=AsistenteExterno.EstadoRegistro.ACTIVO,
             ).count()
             if inscritos >= clase.cupos:
@@ -678,8 +735,15 @@ class AsistenciaAsistenteExternoView(APIView):
                 raise NotFound("El asistente externo no existe.")
             if request.user.rol == "COACH" and externo.clase.coach_id != request.user.pk:
                 raise PermissionDenied("Solo puedes registrar asistencia en tus clases asignadas.")
-            if externo.pago.estado != Pago.EstadoPago.APROBADO:
-                raise ValidationError("Solo se registra asistencia con pago aprobado.")
+            if not externo.clase.activa:
+                raise ValidationError("La clase no está activa.")
+            if externo.pago.estado not in (
+                Pago.EstadoPago.PENDIENTE,
+                Pago.EstadoPago.APROBADO,
+            ):
+                raise ValidationError(
+                    "Solo se registra asistencia con pago pendiente o aprobado."
+                )
             if externo.estado_registro != AsistenteExterno.EstadoRegistro.ACTIVO:
                 raise ValidationError("El registro externo fue cancelado.")
             from membresias.servicios_horarios import puede_registrar_asistencia
@@ -693,6 +757,112 @@ class AsistenciaAsistenteExternoView(APIView):
             externo.fecha_registro_asistencia = timezone.now()
             externo.save(update_fields=["asistencia", "fecha_registro_asistencia"])
         return Response(AsistenteExternoSerializer(externo).data)
+
+
+class RegularizarPagoAsistenteExternoView(APIView):
+    permission_classes = [IsAuthenticated, EsDuena]
+    parser_classes = [parsers.MultiPartParser, parsers.FormParser, parsers.JSONParser]
+
+    def post(self, request, pk):
+        metodo = normalizar_metodo_pago_nuevo(
+            request.data.get("metodo_pago")
+        )
+        if metodo not in METODOS_PAGO_NUEVOS:
+            raise ValidationError({"metodo_pago": "Método de pago inválido."})
+
+        comprobante = request.FILES.get("comprobante")
+        if metodo == Pago.MetodoPago.TRANSFERENCIA:
+            validar_comprobante_transferencia(comprobante)
+        elif comprobante is not None:
+            raise ValidationError({
+                "comprobante": "Solo se adjunta un comprobante para transferencia."
+            })
+
+        with transaction.atomic():
+            externo = get_object_or_404(
+                AsistenteExterno.objects.select_for_update().select_related(
+                    "pago",
+                    "clase",
+                ),
+                pk=pk,
+            )
+            if externo.asistencia != AsistenteExterno.Asistencia.ASISTIO:
+                raise ValidationError(
+                    "Solo se regulariza una asistencia externa ya registrada."
+                )
+            if externo.estado_registro != AsistenteExterno.EstadoRegistro.ACTIVO:
+                raise ValidationError("El registro externo fue cancelado.")
+            if (
+                externo.pago.tipo_pago != Pago.TipoPago.ASISTENTE_EXTERNO
+                or externo.pago.estado != Pago.EstadoPago.RECHAZADO
+            ):
+                raise ValidationError(
+                    "La regularización requiere un pago original rechazado."
+                )
+
+            intentos = list(
+                PagoDetalle.objects.select_for_update()
+                .filter(
+                    asistente_externo=externo,
+                    tipo=PagoDetalle.TipoConcepto.CLASE_PARTICULAR,
+                    pago__tipo_pago=Pago.TipoPago.ASISTENTE_EXTERNO,
+                )
+                .select_related("pago")
+                .order_by("pago__fecha_pago", "pago_id", "pk")
+            )
+            detalle_original = next(
+                (
+                    detalle
+                    for detalle in intentos
+                    if detalle.pago_id == externo.pago_id
+                ),
+                None,
+            )
+            if detalle_original is None or detalle_original.subtotal <= 0:
+                raise ValidationError(
+                    "No se encontró el precio histórico de la clase externa."
+                )
+
+            pagos_intento = {
+                detalle.pago_id: detalle.pago
+                for detalle in intentos
+            }
+            if any(
+                pago.estado == Pago.EstadoPago.APROBADO
+                for pago in pagos_intento.values()
+            ):
+                raise ValidationError(
+                    "La clase externa ya tiene un pago aprobado."
+                )
+            if any(
+                pago_id != externo.pago_id
+                and pago.estado == Pago.EstadoPago.PENDIENTE
+                for pago_id, pago in pagos_intento.items()
+            ):
+                raise ValidationError(
+                    "Ya existe un intento de regularización pendiente."
+                )
+
+            pago = Pago.objects.create(
+                socio=None,
+                tipo_pago=Pago.TipoPago.ASISTENTE_EXTERNO,
+                metodo_pago=metodo,
+                monto=detalle_original.subtotal,
+                estado=Pago.EstadoPago.PENDIENTE,
+                comprobante=comprobante,
+            )
+            PagoDetalle.objects.create(
+                pago=pago,
+                tipo=PagoDetalle.TipoConcepto.CLASE_PARTICULAR,
+                asistente_externo=externo,
+                clase=externo.clase,
+                cantidad=1,
+                precio_unitario=detalle_original.precio_unitario,
+                subtotal=detalle_original.subtotal,
+                estado_entrega="NO_APLICA",
+            )
+
+        return Response(PagoDuenaSerializer(pago).data, status=201)
 
 
 class ReembolsosView(APIView):
@@ -747,7 +917,7 @@ class ReembolsosView(APIView):
             monto = 0
             if detalle_id:
                 detalle = (
-                    PagoDetalle.objects.select_for_update()
+                    PagoDetalle.objects.select_for_update(of=("self",))
                     .select_related("bebida", "asistente_externo")
                     .filter(pk=detalle_id, pago=pago)
                     .first()
@@ -898,7 +1068,7 @@ class ResolverReembolsoView(APIView):
             credito = None
             if reembolso.detalle_id:
                 detalle = get_object_or_404(
-                    PagoDetalle.objects.select_for_update().select_related(
+                    PagoDetalle.objects.select_for_update(of=("self",)).select_related(
                     "bebida", "asistente_externo"
                     ),
                     pk=reembolso.detalle_id,
@@ -924,8 +1094,9 @@ class ResolverReembolsoView(APIView):
                     credito.estado = "REEMBOLSADO"
                     credito.save(update_fields=["estado", "fecha_actualizacion"])
                 if detalle and detalle.tipo == PagoDetalle.TipoConcepto.BEBIDA:
-                    detalle.bebida.stock += reembolso.cantidad
-                    detalle.bebida.save(update_fields=["stock", "fecha_actualizacion"])
+                    bebida = Bebida.objects.select_for_update().get(pk=detalle.bebida_id)
+                    bebida.stock += reembolso.cantidad
+                    bebida.save(update_fields=["stock", "fecha_actualizacion"])
                     refunded_quantity = (
                         Reembolso.objects.filter(
                             detalle=detalle,

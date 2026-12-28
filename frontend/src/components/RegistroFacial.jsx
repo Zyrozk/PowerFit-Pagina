@@ -75,8 +75,13 @@ function RegistroFacial({ socio, accessToken, volver }) {
     `${socio.first_name} ${socio.last_name}`.trim() ||
     socio.username;
 
+  const consentimientoVerificado =
+    estadoFacial?.consentimiento_otorgado === true &&
+    condiciones?.consentimiento_valido === true;
+
   const enrolamientoDisponible =
     condiciones?.enrolamiento_disponible === true &&
+    consentimientoVerificado &&
     estadoFacial?.activo === false;
 
   const enrolamientoCompletado =
@@ -96,7 +101,7 @@ function RegistroFacial({ socio, accessToken, volver }) {
     return (
       <CamaraFacial
         socio={socio}
-        accessToken={accessToken}
+        consentimientoVerificado={consentimientoVerificado}
         volver={() => {
           setMostrarCamara(false);
           actualizarEstado();
@@ -157,9 +162,9 @@ function RegistroFacial({ socio, accessToken, volver }) {
                 )}
 
                 <p>
-                  Consentimiento registrado:{" "}
+                  Consentimiento biométrico verificado por Django:{" "}
                   <strong>
-                    {estadoFacial.consentimiento_otorgado
+                    {consentimientoVerificado
                       ? "Sí"
                       : "No"}
                   </strong>
@@ -203,8 +208,8 @@ function RegistroFacial({ socio, accessToken, volver }) {
                     </p>
 
                     <p>
-                      El consentimiento biométrico del socio
-                      fue validado por el sistema.
+                      Django confirmó que el socio otorgó y confirmó un
+                      consentimiento vigente para este enrolamiento.
                     </p>
 
                     <label>
@@ -215,8 +220,8 @@ function RegistroFacial({ socio, accessToken, volver }) {
                           setConsentimiento(e.target.checked)
                         }
                       />{" "}
-                      Confirmo que el socio está presente
-                      y acepta continuar con la captura.
+                      Confirmo que el socio está presente y desea continuar
+                      con el enrolamiento.
                     </label>
                   </div>
 

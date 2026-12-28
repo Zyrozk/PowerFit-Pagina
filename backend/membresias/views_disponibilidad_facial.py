@@ -5,7 +5,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from clases.models import Clase
-from pagos.models import AsistenteExterno, Pago
+from pagos.models import AsistenteExterno
 from usuarios.models import RegistroFacial
 from usuarios.servicios_faciales import validar_consentimiento_facial
 
@@ -148,7 +148,6 @@ class DisponibilidadAsistenciaFacialView(APIView):
         asistentes_externos = AsistenteExterno.objects.filter(
             clase=clase,
             estado_registro=AsistenteExterno.EstadoRegistro.ACTIVO,
-            pago__estado=Pago.EstadoPago.APROBADO,
         )
 
         reservas_pendientes = [

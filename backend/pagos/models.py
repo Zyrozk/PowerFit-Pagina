@@ -78,6 +78,14 @@ class Pago(models.Model):
         socio = self.socio.username if self.socio_id else "Asistente externo"
         return f"Pago #{self.id} - {socio} - ${self.monto}"
 
+    def obtener_asistente_externo(self):
+        if self.socio_id is not None:
+            return None
+        for detalle in self.detalles.all():
+            if detalle.asistente_externo_id:
+                return detalle.asistente_externo
+        return self.asistentes_externos.order_by("pk").first()
+
 
 class Bebida(models.Model):
     nombre = models.CharField(max_length=100)

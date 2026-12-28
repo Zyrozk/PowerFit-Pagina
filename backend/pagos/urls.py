@@ -5,12 +5,15 @@ from .views import (
     ExportarPagosExcelView,
     PagosDuenaView,
     DocumentoPagoDuenaView,
+    BoletaPagoDuenaView,
     BoletaPagoSocioView,
     BebidasView,
     BebidaDuenaView,
     ComprarBebidasView,
     DetalleEntregaView,
+    BebidasPendientesEntregaView,
     RegistrarAsistenteExternoView,
+    RegularizarPagoAsistenteExternoView,
     ReembolsosView,
     ResolverPagoProductoView,
     ResolverReembolsoView,
@@ -44,6 +47,11 @@ urlpatterns = [
         name="documento-pago-duena"
     ),
     path(
+        "duena/<int:pago_id>/boleta/",
+        BoletaPagoDuenaView.as_view(),
+        name="boleta-pago-duena"
+    ),
+    path(
         "socio/<int:pago_id>/boleta/",
         BoletaPagoSocioView.as_view(),
         name="boleta-pago-socio"
@@ -60,9 +68,11 @@ urlpatterns = [
     path("<int:pago_id>/cancelar-compra/", CancelarCompraBebidasView.as_view(), name="cancelar-compra-bebidas"),
     path("<int:pago_id>/detalles/", DetallesPagoView.as_view(), name="detalles-pago"),
     path("detalles/<int:detalle_id>/entregar/", DetalleEntregaView.as_view(), name="entregar-producto"),
+    path("entregas/pendientes/", BebidasPendientesEntregaView.as_view(), name="bebidas-pendientes-entrega"),
     path("asistentes-externos/", RegistrarAsistenteExternoView.as_view(), name="registrar-asistente-externo"),
     path("asistentes-externos/listado/", AsistentesExternosView.as_view(), name="asistentes-externos"),
     path("asistentes-externos/<int:pk>/asistencia/", AsistenciaAsistenteExternoView.as_view(), name="asistencia-asistente-externo"),
+    path("asistentes-externos/<int:pk>/regularizar/", RegularizarPagoAsistenteExternoView.as_view(), name="regularizar-pago-asistente-externo"),
     path("reembolsos/", ReembolsosView.as_view(), name="reembolsos"),
     path("reembolsos/<int:pk>/resolver/", ResolverReembolsoView.as_view(), name="resolver-reembolso"),
     path("reembolsos/<int:pk>/documento/", ReembolsoDocumentoView.as_view(), name="documento-reembolso"),

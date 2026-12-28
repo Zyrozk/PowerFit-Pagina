@@ -275,6 +275,136 @@
   background: #f8faf9;
 }
 
+.pago-cliente-secundario {
+  display: block;
+  margin-top: 4px;
+  color: #6b756f;
+  font-size: 12px;
+}
+
+.pago-detalle-admin {
+  box-sizing: border-box;
+  margin: auto;
+  width: min(920px, calc(100% - 32px));
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: #1f2923;
+  padding: 24px;
+  border: 1px solid #dce9df;
+  border-radius: 16px;
+  background: #ffffff;
+  box-shadow: 0 5px 20px rgba(0, 0, 0, 0.05);
+}
+
+.pago-detalle-admin::backdrop {
+  background: rgba(19, 31, 24, 0.58);
+}
+
+body:has(.pago-detalle-admin[open]) {
+  overflow: hidden;
+}
+
+.pago-resumen {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.pago-resumen > div {
+  background: #f7faf8;
+  border: 1px solid #dce9df;
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.pago-resumen dt {
+  color: #526359;
+  font-size: 13px;
+}
+
+.pago-resumen dd {
+  margin: 5px 0 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pago-detalle-admin-encabezado {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.pago-detalle-admin-encabezado h3,
+.pago-detalle-item h4,
+.pago-credito-reembolso h5,
+.formulario-reembolso h4,
+.solicitudes-reembolso h4 {
+  margin-top: 0;
+  color: #198754;
+}
+
+.pago-documentos,
+.pago-detalle-item,
+.solicitud-reembolso-item,
+.pago-credito-reembolso,
+.formulario-reembolso {
+  margin-top: 16px;
+  padding: 16px;
+  border-radius: 12px;
+  background: #f7faf8;
+}
+
+.pago-documentos {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.pago-detalle-item p,
+.solicitud-reembolso-item p {
+  line-height: 1.5;
+}
+
+.formulario-reembolso {
+  display: grid;
+  gap: 12px;
+}
+
+.formulario-reembolso .campo {
+  display: grid;
+  gap: 6px;
+}
+
+.formulario-reembolso textarea,
+.formulario-reembolso select,
+.formulario-reembolso input {
+  max-width: 100%;
+}
+
+.solicitudes-reembolso {
+  margin-top: 24px;
+}
+
+.solicitud-reembolso-item {
+  border-left: 4px solid #198754;
+}
+
+@media (max-width: 640px) {
+  .pago-detalle-admin {
+    padding: 16px;
+  }
+
+  .pago-detalle-admin-encabezado {
+    flex-direction: column;
+  }
+}
+
 .filtros-pagos {
   display: flex;
   align-items: end;

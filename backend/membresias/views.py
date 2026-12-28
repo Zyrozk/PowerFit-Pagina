@@ -24,8 +24,10 @@ from PIL import Image, UnidentifiedImageError
 from clases.models import Clase, CategoriaClase
 from pagos.models import AsistenteExterno, Pago, PagoDetalle
 from pagos.services import (
+    METODOS_PAGO_NUEVOS,
     agregar_bebidas_al_pago,
     cambiar_estado_pago_producto,
+    normalizar_metodo_pago_nuevo,
     parsear_bebidas,
     validar_importes_compra,
 )
@@ -233,10 +235,6 @@ def validar_clase(clase):
     ).count()
     inscritos += AsistenteExterno.objects.filter(
         clase=clase,
-        pago__estado__in=[
-            Pago.EstadoPago.PENDIENTE,
-            Pago.EstadoPago.APROBADO,
-        ],
         estado_registro=AsistenteExterno.EstadoRegistro.ACTIVO,
     ).count()
 
@@ -328,7 +326,9 @@ class ComprarPlanView(APIView):
 
         plan = request.data.get("plan")
 
-        metodo = request.data.get("metodo_pago")
+        metodo = normalizar_metodo_pago_nuevo(
+            request.data.get("metodo_pago")
+        )
 
         comprobante = request.FILES.get(
             "comprobante"
@@ -343,7 +343,7 @@ class ComprarPlanView(APIView):
                 "plan": "Plan inválido."
             })
 
-        if metodo not in Pago.MetodoPago.values:
+        if metodo not in METODOS_PAGO_NUEVOS:
             raise ValidationError({
                 "metodo_pago": "Método de pago inválido."
             })
@@ -524,7 +524,7 @@ class ResolverMembresiaView(APIView):
 
                 membresia = (
                     Membresia.objects
-                    .select_for_update()
+                    .select_for_update(of=("self",))
                     .select_related("pago")
                     .get(pk=pk)
                 )
@@ -582,8 +582,6 @@ class ResolverMembresiaView(APIView):
 
                 if boleta is not None:
                     pago.boleta = boleta
-
-                crear_credito_si_corresponde(pago, reserva)
 
             else:
 
@@ -692,14 +690,16 @@ class ReservarClaseView(APIView):
                 "modalidad": "Usa MEMBRESIA, PARTICULAR o CREDITO."
             })
 
-        metodo = request.data.get("metodo_pago")
+        metodo = normalizar_metodo_pago_nuevo(
+            request.data.get("metodo_pago")
+        )
         comprobante = request.FILES.get("comprobante")
         lineas_bebidas = parsear_bebidas(
             request.data.get("bebidas", request.data.get("bebidas_json"))
         )
 
         requiere_pago = modalidad == "PARTICULAR" or bool(lineas_bebidas)
-        if requiere_pago and metodo not in Pago.MetodoPago.values:
+        if requiere_pago and metodo not in METODOS_PAGO_NUEVOS:
             raise ValidationError({"metodo_pago": "Método de pago inválido."})
         if not requiere_pago and comprobante is not None:
             raise ValidationError({
@@ -1009,7 +1009,7 @@ class ResolverReservaParticularView(APIView):
 
                 reserva = (
                     Reserva.objects
-                    .select_for_update()
+                    .select_for_update(of=("self",))
                     .select_related("pago")
                     .get(
                         pk=pk,
@@ -1087,7 +1087,7 @@ class CancelarReservaView(APIView):
         with transaction.atomic():
             reserva = (
                 Reserva.objects
-                .select_for_update()
+                .select_for_update(of=("self",))
                 .select_related("clase", "membresia", "pago", "credito_particular")
                 .get(pk=pk)
             )
@@ -1126,11 +1126,10 @@ class CancelarReservaView(APIView):
 
             devolver_credito_por_reserva(reserva)
 
-            if (
-                reserva.pago_id
-                and reserva.pago.estado == Pago.EstadoPago.APROBADO
-            ):
-                crear_credito_si_corresponde(reserva.pago, reserva)
+            if reserva.pago_id:
+                pago = Pago.objects.select_for_update().get(pk=reserva.pago_id)
+                if pago.estado == Pago.EstadoPago.APROBADO:
+                    crear_credito_si_corresponde(pago, reserva)
 
             reserva.save(update_fields=[
                 "estado",

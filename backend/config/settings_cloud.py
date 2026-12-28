@@ -3,6 +3,47 @@ from datetime import timedelta
 
 DEBUG = False
 
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "safe_internal": {
+            "()": "config.logging.SafeExceptionFormatter",
+            "format": "%(levelname)s %(name)s: %(message)s",
+        },
+    },
+    "handlers": {
+        "cloud_stderr": {
+            "class": "logging.StreamHandler",
+            "stream": "ext://sys.stderr",
+            "formatter": "safe_internal",
+            "level": "ERROR",
+        },
+    },
+    "loggers": {
+        "django.request": {
+            "handlers": ["cloud_stderr"],
+            "level": "ERROR",
+            "propagate": False,
+        },
+        "django.db.backends.base": {
+            "handlers": ["cloud_stderr"],
+            "level": "ERROR",
+            "propagate": False,
+        },
+    },
+}
+
+ENROLAMIENTO_PRUEBA_VIDA_OBLIGATORIA = (
+    os.environ.get(
+        "ENROLAMIENTO_PRUEBA_VIDA_OBLIGATORIA",
+        "false",
+    )
+    .strip()
+    .lower()
+    in {"1", "true", "yes", "on"}
+)
+
 SECRET_KEY = os.environ["DJANGO_SECRET_KEY"]
 
 POWERFIT_FERNET_KEY = os.environ["POWERFIT_FERNET_KEY"]

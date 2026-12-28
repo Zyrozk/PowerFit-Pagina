@@ -1,5 +1,6 @@
 from rest_framework import serializers
 from .models import Pago
+from .resumen_reembolsos import resumen_reembolsos
 from membresias.models import Membresia, Reserva
 from .serializers_productos import (
     PagoDetalleSerializer,
@@ -9,6 +10,7 @@ from .serializers_productos import (
 
 class PagoSerializer(serializers.ModelSerializer):
     socio_nombre = serializers.SerializerMethodField()
+    asistente_externo = serializers.SerializerMethodField()
     tiene_boleta = serializers.SerializerMethodField()
     tipo_pago_nombre = serializers.CharField(
         source="get_tipo_pago_display",
@@ -33,6 +35,7 @@ class PagoSerializer(serializers.ModelSerializer):
             "id",
             "socio",
             "socio_nombre",
+            "asistente_externo",
             "detalles",
             "reembolsos",
             "monto_reembolsado_confirmado",
@@ -52,52 +55,52 @@ class PagoSerializer(serializers.ModelSerializer):
 
     def get_socio_nombre(self, obj):
         if obj.socio_id is None:
-            externo = obj.asistentes_externos.first()
+            externo = obj.obtener_asistente_externo()
             if externo:
                 return f"{externo.nombre} {externo.apellido}".strip()
             return "Asistente externo"
         nombre = obj.socio.get_full_name()
         return nombre if nombre else obj.socio.username
 
+    def get_asistente_externo(self, obj):
+        externo = obj.obtener_asistente_externo()
+        if externo is None:
+            return None
+        return {
+            "id": externo.pk,
+            "nombre": externo.nombre,
+            "apellido": externo.apellido,
+            "telefono": externo.telefono,
+            "clase": externo.clase_id,
+        }
+
     def get_tiene_boleta(self, obj):
         return obj.estado == "APROBADO" and bool(obj.boleta)
 
     def get_monto_reembolsado_confirmado(self, obj):
-        return sum(
-            reembolso.monto
-            for reembolso in obj.reembolsos.all()
-            if reembolso.estado == "CONFIRMADO"
-        )
+        return resumen_reembolsos(obj)[0]
 
     def get_estado_reembolso(self, obj):
-        reembolsos = list(obj.reembolsos.all())
-        monto_confirmado = sum(
-            reembolso.monto
-            for reembolso in reembolsos
-            if reembolso.estado == "CONFIRMADO"
-        )
-        if monto_confirmado >= obj.monto and monto_confirmado:
-            return "TOTAL"
-        if monto_confirmado:
-            return "PARCIAL"
-        if any(reembolso.estado == "PENDIENTE" for reembolso in reembolsos):
-            return "PENDIENTE"
-        return "SIN_REEMBOLSO"
+        return resumen_reembolsos(obj)[2]
 
 
 class PagoDuenaSerializer(serializers.ModelSerializer):
     nombre_socio = serializers.SerializerMethodField()
+    asistente_externo = serializers.SerializerMethodField()
     concepto = serializers.SerializerMethodField()
     objeto_id = serializers.SerializerMethodField()
     tiene_comprobante = serializers.SerializerMethodField()
     tiene_boleta = serializers.SerializerMethodField()
     detalles = PagoDetalleSerializer(many=True, read_only=True)
+    monto_reembolsado_confirmado = serializers.SerializerMethodField()
+    estado_reembolso = serializers.SerializerMethodField()
 
     class Meta:
         model = Pago
         fields = [
             "id",
             "nombre_socio",
+            "asistente_externo",
             "tipo_pago",
             "concepto",
             "objeto_id",
@@ -109,17 +112,37 @@ class PagoDuenaSerializer(serializers.ModelSerializer):
             "tiene_boleta",
             "motivo_rechazo",
             "detalles",
+            "monto_reembolsado_confirmado",
+            "estado_reembolso",
         ]
         read_only_fields = fields
 
+    def get_monto_reembolsado_confirmado(self, obj):
+        return resumen_reembolsos(obj)[0]
+
+    def get_estado_reembolso(self, obj):
+        return resumen_reembolsos(obj)[2]
+
     def get_nombre_socio(self, obj):
         if obj.socio_id is None:
-            externo = obj.asistentes_externos.first()
+            externo = obj.obtener_asistente_externo()
             if externo:
                 return f"{externo.nombre} {externo.apellido}".strip()
             return "Asistente externo"
         nombre = obj.socio.get_full_name().strip()
         return nombre or obj.socio.username
+
+    def get_asistente_externo(self, obj):
+        externo = obj.obtener_asistente_externo()
+        if externo is None:
+            return None
+        return {
+            "id": externo.pk,
+            "nombre": externo.nombre,
+            "apellido": externo.apellido,
+            "telefono": externo.telefono,
+            "clase": externo.clase_id,
+        }
 
     def get_concepto(self, obj):
         if obj.tipo_pago == Pago.TipoPago.MEMBRESIA:
@@ -129,7 +152,7 @@ class PagoDuenaSerializer(serializers.ModelSerializer):
             return "Membresía"
 
         if obj.tipo_pago == Pago.TipoPago.ASISTENTE_EXTERNO:
-            externo = obj.asistentes_externos.first()
+            externo = obj.obtener_asistente_externo()
             if externo:
                 return f"Clase particular - {externo.nombre} {externo.apellido}"
             return "Clase particular - Asistente externo"
@@ -147,7 +170,7 @@ class PagoDuenaSerializer(serializers.ModelSerializer):
             membresia = Membresia.objects.filter(pago=obj).first()
             return membresia.id if membresia else None
 
-        externo = obj.asistentes_externos.first()
+        externo = obj.obtener_asistente_externo()
         if externo:
             return externo.id
         reserva = Reserva.objects.filter(pago=obj).first()

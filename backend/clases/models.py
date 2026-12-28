@@ -358,7 +358,6 @@ class Clase(models.Model):
             ).count()
             asistentes_externos_activos = self.asistentes_externos.filter(
                 estado_registro="ACTIVO",
-                pago__estado__in=["PENDIENTE", "APROBADO"],
             ).count()
             if reservas_activas + asistentes_externos_activos > self.cupos:
                 raise ValidationError({

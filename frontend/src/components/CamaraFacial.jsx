@@ -1,24 +1,34 @@
 import { useEffect, useRef, useState } from "react";
 import API_URL, { apiFetch } from "../services/api";
+import {
+  analizarRostroLocal,
+  crearDetectorFacialLocal,
+} from "../services/deteccionFacialLocal";
 
 const ENDPOINT = `${API_URL}/usuarios/enrolamiento-facial/`;
-
-const PRUEBA_VIDA_HABILITADA = false;
-
-const esperar = (ms) =>
-  new Promise((resolve) => setTimeout(resolve, ms));
+const FOTOGRAMAS_ESTABLES = 4;
+const MAXIMO_FOTOGRAMA = 1024 * 1024;
 
 function CamaraFacial({
   socio,
-  accessToken,
+  consentimientoVerificado,
   volver,
   alGuardar,
 }) {
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
+  const detectorRef = useRef(null);
   const montadoRef = useRef(false);
+  const ejecutandoRef = useRef(false);
   const ejecucionRef = useRef(0);
+  const frameRequestRef = useRef(null);
+  const desafioRef = useRef(null);
+  const fotogramasRef = useRef([]);
+  const pasoRef = useRef(0);
+  const estabilidadRef = useRef(0);
+  const ultimoTiempoVideoRef = useRef(-1);
+  const estadoAccionRef = useRef("");
 
   const [camaraActiva, setCamaraActiva] = useState(false);
   const [cargando, setCargando] = useState(false);
@@ -27,44 +37,62 @@ function CamaraFacial({
   const [fotografia, setFotografia] = useState(null);
   const [archivoFotografia, setArchivoFotografia] = useState(null);
   const [guardado, setGuardado] = useState(false);
-
   const [desafio, setDesafio] = useState(null);
-  const [fotogramas, setFotogramas] = useState([]);
+  const [cantidadFotogramas, setCantidadFotogramas] = useState(0);
   const [pruebaActiva, setPruebaActiva] = useState(false);
   const [pruebaCapturada, setPruebaCapturada] = useState(false);
   const [pasoActual, setPasoActual] = useState(0);
-  const [cuentaRegresiva, setCuentaRegresiva] = useState(0);
-  const [instruccion, setInstruccion] = useState("");
+  const [estadoAccion, setEstadoAccion] = useState("");
+
+  const establecerEstadoAccion = (mensaje) => {
+    if (estadoAccionRef.current !== mensaje) {
+      estadoAccionRef.current = mensaje;
+      setEstadoAccion(mensaje);
+    }
+  };
+
+  const detenerBucle = () => {
+    ejecutandoRef.current = false;
+    if (frameRequestRef.current !== null) {
+      cancelAnimationFrame(frameRequestRef.current);
+      frameRequestRef.current = null;
+    }
+  };
+
+  const liberarDetector = () => {
+    detectorRef.current?.close();
+    detectorRef.current = null;
+  };
 
   const detenerCamara = () => {
+    detenerBucle();
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => {
-        track.stop();
-      });
-
+      streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
     }
-
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
-
     setCamaraActiva(false);
   };
 
   const limpiarPrueba = () => {
     ejecucionRef.current += 1;
-
+    detenerBucle();
+    desafioRef.current = null;
+    fotogramasRef.current = [];
+    pasoRef.current = 0;
+    estabilidadRef.current = 0;
+    ultimoTiempoVideoRef.current = -1;
+    estadoAccionRef.current = "";
     setDesafio(null);
-    setFotogramas([]);
+    setCantidadFotogramas(0);
     setPruebaActiva(false);
     setPruebaCapturada(false);
     setPasoActual(0);
-    setCuentaRegresiva(0);
-    setInstruccion("");
+    setEstadoAccion("");
     setFotografia(null);
     setArchivoFotografia(null);
-
     if (canvasRef.current) {
       canvasRef.current.width = 0;
       canvasRef.current.height = 0;
@@ -74,34 +102,32 @@ function CamaraFacial({
   const cancelarPrueba = () => {
     limpiarPrueba();
     detenerCamara();
+    liberarDetector();
+    setCargando(false);
     setError("");
   };
 
   const iniciarCamara = async () => {
     limpiarPrueba();
     detenerCamara();
-
-    const ejecucion = ejecucionRef.current;
-
+    liberarDetector();
     setError("");
     setCargando(true);
+    const ejecucion = ejecucionRef.current;
 
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
-        throw new Error(
-          "Este navegador no permite acceder a la cámara."
-        );
+        throw new Error("Este navegador no permite acceder a la cámara.");
       }
 
-      const stream =
-        await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: "user",
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-          },
-          audio: false,
-        });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: "user",
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+        },
+        audio: false,
+      });
 
       if (
         !montadoRef.current ||
@@ -121,21 +147,14 @@ function CamaraFacial({
         return;
       }
 
-      detenerCamara();
-
       if (err.name === "NotAllowedError") {
-        setError(
-          "No se otorgó permiso para utilizar la cámara."
-        );
+        setError("No se otorgó permiso para utilizar la cámara.");
       } else if (err.name === "NotFoundError") {
-        setError(
-          "No se encontró una cámara conectada al computador."
-        );
+        setError("No se encontró una cámara conectada al computador.");
       } else {
-        setError(
-          err.message || "No se pudo iniciar la cámara."
-        );
+        setError(err.message || "No se pudo iniciar la cámara.");
       }
+      detenerCamara();
     } finally {
       if (
         montadoRef.current &&
@@ -147,20 +166,56 @@ function CamaraFacial({
   };
 
   useEffect(() => {
-    if (
-      camaraActiva &&
-      videoRef.current &&
-      streamRef.current
-    ) {
+    if (camaraActiva && videoRef.current && streamRef.current) {
       const video = videoRef.current;
-
       video.srcObject = streamRef.current;
-
       video.play().catch(() => {
         setError("No se pudo reproducir la cámara.");
       });
     }
   }, [camaraActiva]);
+
+  const capturarImagen = async (
+    nombre,
+    anchoMaximo = 640,
+    calidad = 0.82,
+    maximoBytes = MAXIMO_FOTOGRAMA,
+  ) => {
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    if (
+      !video ||
+      !canvas ||
+      video.readyState < 2 ||
+      !video.videoWidth ||
+      !video.videoHeight
+    ) {
+      throw new Error("La cámara todavía no está lista.");
+    }
+
+    const escala = Math.min(1, anchoMaximo / video.videoWidth);
+    canvas.width = Math.round(video.videoWidth * escala);
+    canvas.height = Math.round(video.videoHeight * escala);
+    const contexto = canvas.getContext("2d");
+    if (!contexto) {
+      throw new Error("No se pudo capturar la imagen.");
+    }
+
+    contexto.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => {
+      canvas.toBlob(resolve, "image/jpeg", calidad);
+    });
+    if (!blob) {
+      throw new Error("No se pudo generar la imagen.");
+    }
+    if (blob.size > maximoBytes) {
+      throw new Error(
+        `La imagen supera el máximo de ${Math.floor(maximoBytes / 1024 / 1024)} MB.`,
+      );
+    }
+
+    return new File([blob], nombre, { type: "image/jpeg" });
+  };
 
   const comprobarEjecucion = (ejecucion) => {
     if (
@@ -171,212 +226,231 @@ function CamaraFacial({
     }
   };
 
-  const capturarImagen = async (
-    nombre,
-    anchoMaximo = 640,
-    calidad = 0.85
-  ) => {
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
+  const fallarPrueba = (mensaje) => {
+    limpiarPrueba();
+    detenerCamara();
+    liberarDetector();
+    setCargando(false);
+    setError(mensaje);
+  };
 
-    if (
-      !video ||
-      !canvas ||
-      video.readyState < 2 ||
-      !video.videoWidth ||
-      !video.videoHeight
-    ) {
-      throw new Error(
-        "La cámara todavía no está lista."
-      );
-    }
+  const iniciarDeteccion = (ejecucion) => {
+    ejecutandoRef.current = true;
 
-    const escala = Math.min(
-      1,
-      anchoMaximo / video.videoWidth
-    );
+    const analizarFrame = async (timestamp) => {
+      frameRequestRef.current = null;
+      if (
+        !ejecutandoRef.current ||
+        ejecucion !== ejecucionRef.current
+      ) {
+        return;
+      }
 
-    canvas.width = Math.round(
-      video.videoWidth * escala
-    );
+      const desafioActual = desafioRef.current;
+      if (
+        !desafioActual ||
+        Date.now() >= desafioActual.expiraEn
+      ) {
+        fallarPrueba(
+          "El desafío expiró. Activa la cámara y solicita uno nuevo.",
+        );
+        return;
+      }
 
-    canvas.height = Math.round(
-      video.videoHeight * escala
-    );
+      const video = videoRef.current;
+      if (!video || video.readyState < 2) {
+        frameRequestRef.current = requestAnimationFrame(analizarFrame);
+        return;
+      }
+      if (video.currentTime === ultimoTiempoVideoRef.current) {
+        frameRequestRef.current = requestAnimationFrame(analizarFrame);
+        return;
+      }
+      ultimoTiempoVideoRef.current = video.currentTime;
 
-    const contexto = canvas.getContext("2d");
+      try {
+        const resultado = detectorRef.current.detectForVideo(
+          video,
+          timestamp,
+        );
+        const analisis = analizarRostroLocal(resultado.faceLandmarks);
+        if (analisis.cantidadRostros === 0) {
+          estabilidadRef.current = 0;
+          establecerEstadoAccion("Ubica tu rostro frente a la cámara.");
+        } else if (analisis.cantidadRostros > 1) {
+          estabilidadRef.current = 0;
+          establecerEstadoAccion(
+            "Debe aparecer una sola persona en la imagen.",
+          );
+        } else {
+          const esperado =
+            desafioActual.secuencia[pasoRef.current];
+          const accionValida =
+            analisis.ojos === esperado.ojos &&
+            analisis.cabeza === esperado.cabeza;
 
-    if (!contexto) {
-      throw new Error(
-        "No se pudo capturar la imagen."
-      );
-    }
+          estabilidadRef.current = accionValida
+            ? estabilidadRef.current + 1
+            : 0;
 
-    contexto.drawImage(
-      video,
-      0,
-      0,
-      canvas.width,
-      canvas.height
-    );
+          establecerEstadoAccion(
+            accionValida
+              ? "Acción detectada. Mantén la posición."
+              : "Esperando que completes la acción indicada.",
+          );
 
-    const blob = await new Promise((resolve) => {
-      canvas.toBlob(
-        resolve,
-        "image/jpeg",
-        calidad
-      );
-    });
+          if (estabilidadRef.current >= FOTOGRAMAS_ESTABLES) {
+            estabilidadRef.current = 0;
+            const numeroPaso = pasoRef.current;
+            const fotograma = await capturarImagen(
+              `fotograma_${numeroPaso + 1}.jpg`,
+            );
+            comprobarEjecucion(ejecucion);
+            fotogramasRef.current = [
+              ...fotogramasRef.current,
+              fotograma,
+            ];
+            const cantidad = fotogramasRef.current.length;
+            setCantidadFotogramas(cantidad);
 
-    if (!blob) {
-      throw new Error(
-        "No se pudo generar la imagen."
-      );
-    }
+            if (numeroPaso === desafioActual.secuencia.length - 1) {
+              const fotoFinal = await capturarImagen(
+                "rostro.jpeg",
+                1280,
+                0.9,
+                5 * 1024 * 1024,
+              );
+              comprobarEjecucion(ejecucion);
+              setArchivoFotografia(fotoFinal);
+              setFotografia(
+                canvasRef.current.toDataURL("image/jpeg", 0.9),
+              );
+              setPruebaCapturada(true);
+              setPruebaActiva(false);
+              establecerEstadoAccion(
+                "Prueba completada y fotografía final capturada.",
+              );
+              detenerCamara();
+              liberarDetector();
+              setCargando(false);
+              return;
+            }
 
-    if (blob.size > 5 * 1024 * 1024) {
-      throw new Error(
-        "La imagen supera el máximo de 5 MB."
-      );
-    }
+            pasoRef.current += 1;
+            setPasoActual(pasoRef.current);
+            establecerEstadoAccion(
+              "Acción capturada. Continúa con la siguiente instrucción.",
+            );
+          }
+        }
+      } catch (err) {
+        if (
+          err.message === "PRUEBA_CANCELADA" ||
+          ejecucion !== ejecucionRef.current
+        ) {
+          return;
+        }
+        fallarPrueba(
+          err.message || "No se pudo analizar el rostro localmente.",
+        );
+        return;
+      }
 
-    return new File(
-      [blob],
-      nombre,
-      { type: "image/jpeg" }
-    );
+      if (
+        ejecutandoRef.current &&
+        ejecucion === ejecucionRef.current
+      ) {
+        frameRequestRef.current = requestAnimationFrame(analizarFrame);
+      }
+    };
+
+    frameRequestRef.current = requestAnimationFrame(analizarFrame);
   };
 
   const iniciarPruebaVida = async () => {
     if (
-      !PRUEBA_VIDA_HABILITADA ||
-      pruebaActiva ||
+      !consentimientoVerificado ||
+      !camaraActiva ||
+      cargando ||
       guardando ||
-      !camaraActiva
+      pruebaActiva
     ) {
       return;
     }
 
     const ejecucion = ++ejecucionRef.current;
-
     setError("");
+    setCargando(true);
     setPruebaActiva(true);
     setPruebaCapturada(false);
     setDesafio(null);
-    setFotogramas([]);
+    desafioRef.current = null;
+    fotogramasRef.current = [];
+    pasoRef.current = 0;
+    ultimoTiempoVideoRef.current = -1;
+    setCantidadFotogramas(0);
     setPasoActual(0);
-    setInstruccion("Generando prueba de vida...");
+    establecerEstadoAccion("Solicitando un desafío vigente al servidor...");
 
     try {
       const formulario = new FormData();
-
-      formulario.append(
-        "accion",
-        "generar_desafio"
-      );
-
-      formulario.append(
-        "socio_id",
-        String(socio.id)
-      );
-
-      const respuesta = await apiFetch(
-        ENDPOINT,
-        {
-          method: "POST",
-          body: formulario,
-        }
-      );
-
-      const datos = await respuesta
-        .json()
-        .catch(() => ({}));
-
+      formulario.append("accion", "generar_desafio");
+      formulario.append("socio_id", String(socio.id));
+      const respuesta = await apiFetch(ENDPOINT, {
+        method: "POST",
+        body: formulario,
+      });
+      const datos = await respuesta.json().catch(() => ({}));
       comprobarEjecucion(ejecucion);
 
       if (!respuesta.ok) {
         const motivos = Array.isArray(datos.motivos)
           ? datos.motivos.join(" ")
           : "";
-
         throw new Error(
-          [
-            datos.error ||
-              datos.detail ||
-              "No se pudo generar la prueba de vida.",
-            motivos,
-          ].filter(Boolean).join(" ")
+          [datos.error, datos.detail, motivos]
+            .filter(Boolean)
+            .join(" ") || "No se pudo generar la prueba de vida.",
         );
       }
-
       if (
         !datos.token_desafio ||
+        !Array.isArray(datos.secuencia) ||
+        datos.secuencia.length !== 5 ||
         !Array.isArray(datos.instrucciones) ||
-        datos.instrucciones.length !== 5
+        datos.instrucciones.length !== datos.secuencia.length ||
+        !Number.isFinite(datos.vigencia_segundos) ||
+        datos.vigencia_segundos <= 0
       ) {
+        throw new Error("El servidor no entregó un desafío válido.");
+      }
+
+      const expiracion =
+        Date.now() + datos.vigencia_segundos * 1000;
+      const desafioVigente = {
+        ...datos,
+        expiraEn: expiracion,
+      };
+      desafioRef.current = desafioVigente;
+      setDesafio(desafioVigente);
+      setPasoActual(0);
+      establecerEstadoAccion(datos.instrucciones[0]);
+
+      const detector = await crearDetectorFacialLocal();
+      if (
+        !montadoRef.current ||
+        ejecucion !== ejecucionRef.current
+      ) {
+        detector.close();
+        return;
+      }
+      detectorRef.current = detector;
+      if (Date.now() >= expiracion) {
         throw new Error(
-          "El servidor no entregó un desafío válido."
+          "El desafío expiró al preparar la cámara. Solicita uno nuevo.",
         );
       }
-
-      setDesafio(datos);
-
-      const capturas = [];
-
-      for (
-        let paso = 0;
-        paso < datos.instrucciones.length;
-        paso++
-      ) {
-        comprobarEjecucion(ejecucion);
-
-        setPasoActual(paso + 1);
-        setInstruccion(
-          datos.instrucciones[paso]
-        );
-
-        for (
-          let segundos = 3;
-          segundos > 0;
-          segundos--
-        ) {
-          comprobarEjecucion(ejecucion);
-
-          setCuentaRegresiva(segundos);
-
-          await esperar(1000);
-        }
-
-        comprobarEjecucion(ejecucion);
-
-        setCuentaRegresiva(0);
-
-        for (
-          let captura = 0;
-          captura < 3;
-          captura++
-        ) {
-          comprobarEjecucion(ejecucion);
-
-          const archivo = await capturarImagen(
-            `fotograma_${paso + 1}_${captura + 1}.jpeg`
-          );
-
-          comprobarEjecucion(ejecucion);
-
-          capturas.push(archivo);
-
-          await esperar(700);
-        }
-      }
-
-      comprobarEjecucion(ejecucion);
-
-      setFotogramas(capturas);
-      setPruebaCapturada(true);
-      setInstruccion(
-        "Movimientos capturados. Mira de frente para tomar la fotografía final."
-      );
+      iniciarDeteccion(ejecucion);
     } catch (err) {
       if (
         !montadoRef.current ||
@@ -385,86 +459,14 @@ function CamaraFacial({
       ) {
         return;
       }
-
-      setDesafio(null);
-      setFotogramas([]);
-      setPruebaCapturada(false);
-      setPasoActual(0);
-      setInstruccion("");
-
+      limpiarPrueba();
+      liberarDetector();
+      setPruebaActiva(false);
+      setCargando(false);
       setError(
         err.message ||
-          "No se pudo completar la captura de movimientos."
+          "No se pudo iniciar la prueba de vida.",
       );
-    } finally {
-      if (
-        montadoRef.current &&
-        ejecucion === ejecucionRef.current
-      ) {
-        setPruebaActiva(false);
-        setCuentaRegresiva(0);
-      }
-    }
-  };
-
-  const capturarRostro = async () => {
-    if (
-      cargando ||
-      guardando ||
-      !camaraActiva ||
-      pruebaActiva
-    ) {
-      return;
-    }
-
-    if (
-      PRUEBA_VIDA_HABILITADA &&
-      (
-        !pruebaCapturada ||
-        !desafio ||
-        fotogramas.length < 5
-      )
-    ) {
-      setError(
-        "Primero debes completar los movimientos de la prueba de vida."
-      );
-      return;
-    }
-
-    const ejecucion = ejecucionRef.current;
-
-    setError("");
-    setCargando(true);
-
-    try {
-      const archivo = await capturarImagen(
-        "rostro.jpeg",
-        1280,
-        0.9
-      );
-
-      comprobarEjecucion(ejecucion);
-
-      setArchivoFotografia(archivo);
-
-      setFotografia(
-        canvasRef.current.toDataURL(
-          "image/jpeg",
-          0.9
-        )
-      );
-
-      detenerCamara();
-    } catch (err) {
-      if (
-        montadoRef.current &&
-        ejecucion === ejecucionRef.current
-      ) {
-        setError(
-          err.message ||
-            "No se pudo capturar la fotografía."
-        );
-      }
     } finally {
       if (
         montadoRef.current &&
@@ -475,124 +477,82 @@ function CamaraFacial({
     }
   };
 
-  const repetirFotografia = () => {
-    iniciarCamara();
-  };
-
   const confirmarFotografia = async () => {
     if (guardando || guardado) {
       return;
     }
-
-    if (!archivoFotografia) {
-      setError(
-        "Debes capturar la fotografía del rostro."
+    if (!consentimientoVerificado) {
+      setError("El socio no tiene un consentimiento vigente confirmado.");
+      return;
+    }
+    if (!archivoFotografia || !desafioRef.current) {
+      setError("Completa la prueba y captura automáticamente la fotografía final.");
+      return;
+    }
+    if (Date.now() >= desafioRef.current.expiraEn) {
+      fallarPrueba(
+        "El desafío expiró. Activa la cámara y solicita uno nuevo.",
       );
       return;
     }
-
-    if (
-      PRUEBA_VIDA_HABILITADA &&
-      (
-        !desafio?.token_desafio ||
-        !pruebaCapturada ||
-        fotogramas.length < 5
-      )
-    ) {
-      setError(
-        "Debes completar la prueba de vida y capturar la fotografía."
-      );
+    if (fotogramasRef.current.length < 5) {
+      setError("Faltan fotogramas de la secuencia facial.");
       return;
     }
 
     setGuardando(true);
     setError("");
-
     try {
       const formulario = new FormData();
-
+      formulario.append("socio_id", String(socio.id));
+      formulario.append("imagen", archivoFotografia);
       formulario.append(
-        "socio_id",
-        String(socio.id)
+        "token_desafio",
+        desafioRef.current.token_desafio,
       );
+      fotogramasRef.current.forEach((fotograma) => {
+        formulario.append("fotogramas", fotograma);
+      });
 
-      formulario.append(
-        "imagen",
-        archivoFotografia
-      );
-
-      if (PRUEBA_VIDA_HABILITADA) {
-        formulario.append(
-          "token_desafio",
-          desafio.token_desafio
-        );
-
-        fotogramas.forEach((fotograma) => {
-          formulario.append(
-            "fotogramas",
-            fotograma
-          );
-        });
-      }
-
-      const respuesta = await apiFetch(
-        ENDPOINT,
-        {
-          method: "POST",
-          body: formulario,
-        }
-      );
-
-      const datos = await respuesta
-        .json()
-        .catch(() => ({}));
-
+      const respuesta = await apiFetch(ENDPOINT, {
+        method: "POST",
+        body: formulario,
+      });
+      const datos = await respuesta.json().catch(() => ({}));
       if (!montadoRef.current) {
         return;
       }
-
       if (!respuesta.ok) {
-        const motivos = Array.isArray(datos.motivos)
-          ? datos.motivos.join(" ")
-          : "";
-
         throw new Error(
-          [
-            datos.error ||
-              datos.detail ||
-              (PRUEBA_VIDA_HABILITADA
-                ? "No se pudo validar la prueba de vida."
-                : "No se pudo validar el rostro capturado."),
-            motivos,
-          ].filter(Boolean).join(" ")
+          datos.error ||
+            datos.detail ||
+            "Django no pudo validar el enrolamiento facial.",
         );
       }
-
       if (
         respuesta.status !== 201 ||
         datos.activo !== true ||
         datos.reconocimiento_facial_habilitado !== true
       ) {
         throw new Error(
-          "No se pudo confirmar la activación del registro facial."
+          "No se pudo confirmar la activación del registro facial.",
         );
       }
 
       limpiarPrueba();
       detenerCamara();
+      liberarDetector();
       setGuardado(true);
     } catch (err) {
       if (!montadoRef.current) {
         return;
       }
-
+      const mensaje =
+        err.message || "Ocurrió un error durante el enrolamiento.";
       limpiarPrueba();
       detenerCamara();
-
-      setError(
-        err.message ||
-          "Ocurrió un error durante el enrolamiento."
-      );
+      liberarDetector();
+      setError(mensaje);
     } finally {
       if (montadoRef.current) {
         setGuardando(false);
@@ -602,66 +562,41 @@ function CamaraFacial({
 
   useEffect(() => {
     montadoRef.current = true;
-
     return () => {
       montadoRef.current = false;
       ejecucionRef.current += 1;
-
+      detenerBucle();
       if (streamRef.current) {
-        streamRef.current
-          .getTracks()
-          .forEach((track) => track.stop());
-
+        streamRef.current.getTracks().forEach((track) => track.stop());
         streamRef.current = null;
       }
+      liberarDetector();
+      fotogramasRef.current = [];
+      desafioRef.current = null;
     };
   }, []);
 
   const nombreCompleto =
     `${socio.first_name} ${socio.last_name}`.trim() ||
     socio.username;
-
   if (guardado) {
     return (
       <div className="registro-facial-contenedor">
         <div className="registro-facial-tarjeta">
           <div className="registro-facial-encabezado">
-            <div className="registro-facial-icono">
-              ✓
-            </div>
-
+            <div className="registro-facial-icono">✓</div>
             <h2>Registro facial exitoso</h2>
-
             <p>
               Socio: <strong>{nombreCompleto}</strong>
             </p>
           </div>
-
           <div className="camara-instrucciones">
             <h3>Reconocimiento facial activo</h3>
-
-            <p>
-              {PRUEBA_VIDA_HABILITADA
-                ? "La prueba de vida fue validada correctamente."
-                : "El rostro del socio fue procesado correctamente."}
-            </p>
-
-            <p>
-              El registro facial del socio se ha
-              guardado correctamente.
-            </p>
-
-            <p>
-              Los datos biométricos se encuentran
-              almacenados de forma cifrada.
-            </p>
+            <p>La prueba de vida fue validada correctamente por Django.</p>
+            <p>Los datos biométricos se almacenan de forma cifrada.</p>
           </div>
-
           <div className="camara-acciones">
-            <button
-              className="opcion-boton"
-              onClick={alGuardar}
-            >
+            <button className="opcion-boton" onClick={alGuardar}>
               Finalizar enrolamiento
             </button>
           </div>
@@ -685,12 +620,8 @@ function CamaraFacial({
 
       <div className="registro-facial-tarjeta">
         <div className="registro-facial-encabezado">
-          <div className="registro-facial-icono">
-            📷
-          </div>
-
+          <div className="registro-facial-icono">📷</div>
           <h2>Cámara de enrolamiento facial</h2>
-
           <p>
             Socio: <strong>{nombreCompleto}</strong>
           </p>
@@ -712,7 +643,6 @@ function CamaraFacial({
                 muted
                 className="camara-video"
               />
-
               {!camaraActiva && (
                 <div className="camara-mensaje">
                   <span>📷</span>
@@ -723,132 +653,108 @@ function CamaraFacial({
           )}
         </div>
 
-        <canvas
-          ref={canvasRef}
-          style={{ display: "none" }}
-        />
+        <canvas ref={canvasRef} style={{ display: "none" }} />
 
         {error && (
-          <p
-            className="camara-error"
-            role="alert"
-          >
+          <p className="camara-error" role="alert">
             {error}
           </p>
         )}
 
-        {PRUEBA_VIDA_HABILITADA &&
-          (pruebaActiva || pruebaCapturada) &&
-          !fotografia && (
-            <div
-              className="prueba-vida-panel"
-              aria-live="polite"
-            >
-              <div className="prueba-vida-estado">
-                {pruebaCapturada
-                  ? "Captura de movimientos completada"
-                  : `Prueba de vida · Paso ${pasoActual} de 5`}
-              </div>
-
-              <div className="prueba-vida-progreso">
-                {Array.from(
-                  { length: 5 },
-                  (_, indice) => (
-                    <div
-                      key={indice}
-                      className={
-                        "prueba-vida-paso " +
-                        (
-                          pruebaCapturada ||
-                          indice + 1 < pasoActual
-                            ? "completado"
-                            : indice + 1 === pasoActual
-                              ? "actual"
-                              : ""
-                        )
-                      }
-                    >
-                      {pruebaCapturada ||
-                      indice + 1 < pasoActual
-                        ? "✓"
-                        : indice + 1}
-                    </div>
-                  )
-                )}
-              </div>
-
-              <h3>{instruccion}</h3>
-
-              {pruebaActiva &&
-                pasoActual > 0 && (
-                  <div className="prueba-vida-contador">
-                    {cuentaRegresiva > 0
-                      ? cuentaRegresiva
-                      : "Mantén la posición"}
-                  </div>
-                )}
-
-              {pruebaCapturada && (
-                <p>
-                  Los movimientos serán validados por el
-                  servidor al confirmar el enrolamiento.
-                </p>
-              )}
+        {pruebaActiva && desafio && !fotografia && (
+          <div className="prueba-vida-panel" aria-live="polite">
+            <div className="prueba-vida-estado">
+              Prueba de vida · Paso {pasoActual + 1} de{" "}
+              {desafio.secuencia.length}
             </div>
-          )}
+            <div className="prueba-vida-progreso">
+              {desafio.secuencia.map((_, indice) => (
+                <div
+                  key={indice}
+                  className={
+                    "prueba-vida-paso " +
+                    (indice < pasoActual
+                      ? "completado"
+                      : indice === pasoActual
+                        ? "actual"
+                        : "")
+                  }
+                >
+                  {indice < pasoActual ? "✓" : indice + 1}
+                </div>
+              ))}
+            </div>
+            <h3>{desafio.instrucciones[pasoActual]}</h3>
+            <p>{estadoAccion}</p>
+            <p>
+              Fotogramas capturados: {cantidadFotogramas} de{" "}
+              {desafio.secuencia.length}
+            </p>
+            <p>
+              Detección ejecutada localmente en este navegador. Las imágenes
+              solo se envían a Django para su validación definitiva.
+            </p>
+          </div>
+        )}
+
+        {pruebaCapturada && (
+          <div className="prueba-vida-panel" aria-live="polite">
+            <div className="prueba-vida-estado">
+              Captura de movimientos completada
+            </div>
+            <h3>{estadoAccion}</h3>
+            <p>
+              Django validará los fotogramas, el desafío y la fotografía final
+              antes de activar el registro.
+            </p>
+          </div>
+        )}
 
         <div className="camara-instrucciones">
           <h3>
             {fotografia
-              ? "Confirmar fotografía"
+              ? "Confirmar fotografía final"
               : "Indicaciones para el socio"}
           </h3>
-
           {fotografia ? (
             <>
               <p>
-                Comprueba que el rostro sea visible antes
-                de confirmar y guardar el registro facial.
+                Comprueba que el rostro sea visible antes de confirmar y
+                guardar el registro facial.
               </p>
-
               <p>
-                {PRUEBA_VIDA_HABILITADA
-                  ? "El servidor verificará los movimientos realizados y su coincidencia con la fotografía final."
-                  : "Verifica presencialmente la identidad del socio antes de confirmar el registro facial."}
+                La imagen se capturó automáticamente al completar el retorno
+                frontal. La vista previa y la captura mantienen la orientación
+                real de la cámara, sin efecto espejo.
               </p>
             </>
           ) : (
             <>
               <p>
-                Colócate frente a la cámara, mantén el
-                rostro completamente visible y procura
-                tener buena iluminación.
+                Colócate frente a la cámara, mantén el rostro completamente
+                visible y procura tener buena iluminación.
               </p>
-
               <p>
-                Retira temporalmente los accesorios que
-                puedan ocultar tu rostro o generar sombras,
-                como gorros, jockeys, lentes de sol o
-                mascarillas, siempre que sea posible
-                hacerlo de forma segura.
+                Retira temporalmente los accesorios que puedan ocultar tu
+                rostro o generar sombras, como gorros, jockeys, lentes de sol o
+                mascarillas, siempre que sea posible hacerlo de forma segura.
               </p>
-
               <p>
-                Si utilizas lentes ópticos, evita los
-                reflejos o retíralos temporalmente si
-                dificultan la detección de tus ojos.
+                Si utilizas lentes ópticos, evita los reflejos o retíralos
+                temporalmente si dificultan la detección de tus ojos.
               </p>
-
               <p>
-                Mantén el cabello apartado del rostro
-                si cubre tus ojos o dificulta el
-                reconocimiento facial.
+                Mantén el cabello apartado del rostro si cubre tus ojos o
+                dificulta el reconocimiento facial.
               </p>
-
               <p>
-                {PRUEBA_VIDA_HABILITADA
-                  ? "Sigue cada instrucción y mantén la posición hasta que aparezca el siguiente movimiento."
-                  : "Mira directamente a la cámara, mantén ambos ojos abiertos y permanece inmóvil durante la captura."}
+                Sigue las instrucciones reales del desafío. La captura de cada
+                acción y de la fotografía final es automática; no se usan
+                temporizadores para simular movimientos.
+              </p>
+              <p>
+                El video de la cámara se procesa localmente; no se envía a
+                servicios externos.
               </p>
             </>
           )}
@@ -861,38 +767,25 @@ function CamaraFacial({
               onClick={iniciarCamara}
               disabled={cargando || guardando}
             >
-              {cargando
-                ? "Iniciando cámara..."
-                : "Activar cámara"}
+              {cargando ? "Iniciando cámara..." : "Activar cámara"}
             </button>
           )}
 
-          {PRUEBA_VIDA_HABILITADA &&
-            camaraActiva &&
-            !pruebaActiva &&
-            !pruebaCapturada && (
-              <button
-                className="opcion-boton"
-                onClick={iniciarPruebaVida}
-                disabled={cargando || guardando}
-              >
-                Iniciar prueba de vida
-              </button>
-            )}
-
-          {camaraActiva &&
-            !pruebaActiva &&
-            (!PRUEBA_VIDA_HABILITADA || pruebaCapturada) && (
-              <button
-                className="opcion-boton"
-                onClick={capturarRostro}
-                disabled={cargando || guardando}
-              >
-                {cargando
-                  ? "Capturando..."
-                  : "📸 Capturar rostro"}
-              </button>
-            )}
+          {camaraActiva && !pruebaActiva && !pruebaCapturada && (
+            <button
+              className="opcion-boton"
+              onClick={iniciarPruebaVida}
+              disabled={
+                cargando ||
+                guardando ||
+                !consentimientoVerificado
+              }
+            >
+              {cargando
+                ? "Preparando prueba de vida..."
+                : "Solicitar desafío e iniciar"}
+            </button>
+          )}
 
           {camaraActiva && (
             <button
@@ -900,9 +793,7 @@ function CamaraFacial({
               onClick={cancelarPrueba}
               disabled={guardando || cargando}
             >
-              {PRUEBA_VIDA_HABILITADA && pruebaActiva
-                ? "Cancelar prueba de vida"
-                : "Desactivar cámara"}
+              Cancelar y descartar capturas
             </button>
           )}
 
@@ -910,27 +801,22 @@ function CamaraFacial({
             <>
               <button
                 className="panel-salir"
-                onClick={repetirFotografia}
+                onClick={iniciarCamara}
                 disabled={guardando}
               >
-                {PRUEBA_VIDA_HABILITADA
-                  ? "Repetir proceso"
-                  : "Repetir fotografía"}
+                Repetir enrolamiento
               </button>
-
               <button
                 className="opcion-boton"
                 onClick={confirmarFotografia}
                 disabled={
                   guardando ||
                   !archivoFotografia ||
-                  (PRUEBA_VIDA_HABILITADA && !pruebaCapturada)
+                  !desafio
                 }
               >
                 {guardando
-                  ? PRUEBA_VIDA_HABILITADA
-                    ? "Validando prueba de vida..."
-                    : "Validando rostro..."
+                  ? "Validando prueba de vida..."
                   : "Confirmar y guardar"}
               </button>
             </>

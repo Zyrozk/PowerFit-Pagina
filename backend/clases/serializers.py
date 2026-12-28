@@ -115,17 +115,13 @@ class ClaseSerializer(serializers.ModelSerializer):
         externos = getattr(obj, "externos_ocupados", None)
         if reservas is not None and externos is not None:
             return reservas + externos
-        from pagos.models import AsistenteExterno, Pago
+        from pagos.models import AsistenteExterno
         return (
             obj.reservas.filter(
                 estado__in=["CONFIRMADA", "PENDIENTE"]
             ).count()
             + AsistenteExterno.objects.filter(
                 clase=obj,
-                pago__estado__in=[
-                    Pago.EstadoPago.PENDIENTE,
-                    Pago.EstadoPago.APROBADO,
-                ],
                 estado_registro=AsistenteExterno.EstadoRegistro.ACTIVO,
             ).count()
         )

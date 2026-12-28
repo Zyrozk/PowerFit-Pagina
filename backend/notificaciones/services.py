@@ -42,7 +42,7 @@ def notificar_coach(
             }
         )
 
-    transaction.on_commit(crear_notificacion)
+    transaction.on_commit(crear_notificacion, robust=True)
 
 
 def notificar_duenas(tipo, titulo, descripcion, clave_evento):
@@ -65,7 +65,7 @@ def notificar_duenas(tipo, titulo, descripcion, clave_evento):
                 }
             )
 
-    transaction.on_commit(crear_notificaciones)
+    transaction.on_commit(crear_notificaciones, robust=True)
 
 
 def notificar_socio(
@@ -90,7 +90,7 @@ def notificar_socio(
             }
         )
 
-    transaction.on_commit(crear_notificacion)
+    transaction.on_commit(crear_notificacion, robust=True)
 
 
 def notificar_solicitud_membresia(membresia):

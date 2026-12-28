@@ -1,5 +1,16 @@
 import { useEffect, useState } from "react";
 import API_URL, { apiFetch } from "../services/api";
+import DetallePagoAdmin from "./DetallePagoAdmin";
+
+function extraerLista(datos, origen) {
+  if (Array.isArray(datos)) {
+    return datos;
+  }
+  if (Array.isArray(datos.results)) {
+    return datos.results;
+  }
+  throw new Error(`El servidor devolvió una lista inválida de ${origen}.`);
+}
 
 function HistorialPagos({ accessToken, volver }) {
   const [pagos, setPagos] = useState([]);
@@ -12,6 +23,8 @@ function HistorialPagos({ accessToken, volver }) {
   const [filtroRapido, setFiltroRapido] = useState("");
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState("");
+  const [pagoSeleccionado, setPagoSeleccionado] = useState(null);
+  const [actualizacion, setActualizacion] = useState(0);
 
   useEffect(() => {
     const controlador = new AbortController();
@@ -37,16 +50,85 @@ function HistorialPagos({ accessToken, volver }) {
           consulta ? `?${consulta}` : ""
         }`;
 
-        const respuesta = await apiFetch(url, {
-          signal: controlador.signal,
-        });
+        const [respuesta, respuestaDuena, respuestaMembresias] =
+          await Promise.all([
+            apiFetch(url, { signal: controlador.signal }),
+            apiFetch(`${API_URL}/pagos/duena/`, {
+              signal: controlador.signal,
+            }),
+            apiFetch(`${API_URL}/membresias/`, {
+              signal: controlador.signal,
+            }),
+          ]);
 
         if (!respuesta.ok) {
           throw new Error("No se pudo obtener el historial de pagos.");
         }
+        if (!respuestaDuena.ok) {
+          throw new Error("No se pudo obtener el detalle administrativo de los pagos.");
+        }
+        if (!respuestaMembresias.ok) {
+          throw new Error("No se pudo obtener la categoría histórica de las membresías.");
+        }
 
-        const datos = await respuesta.json();
-        setPagos(datos);
+        const [datos, datosDuena, datosMembresias] = await Promise.all([
+          respuesta.json(),
+          respuestaDuena.json(),
+          respuestaMembresias.json(),
+        ]);
+        const historial = extraerLista(datos, "pagos");
+        const pagosDuena = extraerLista(datosDuena, "pagos administrativos");
+        const membresias = extraerLista(datosMembresias, "membresías");
+        const pagosDuenaPorId = new Map(
+          pagosDuena.map((pago) => [Number(pago.id), pago]),
+        );
+        const membresiaPorPago = new Map(
+          membresias.map((membresia) => [
+            Number(membresia.pago),
+            membresia,
+          ]),
+        );
+        const intentosPorAsistente = new Map();
+        pagosDuena.forEach((pago) => {
+          if (!pago.asistente_externo?.id) {
+            return;
+          }
+          const idExterno = Number(pago.asistente_externo.id);
+          const intentos = intentosPorAsistente.get(idExterno) || [];
+          intentos.push(pago);
+          intentosPorAsistente.set(idExterno, intentos);
+        });
+        const idsRegularizacion = new Set();
+        intentosPorAsistente.forEach((intentos) => {
+          if (intentos.length < 2) {
+            return;
+          }
+          intentos
+            .sort((a, b) =>
+              new Date(a.fecha_pago) - new Date(b.fecha_pago) ||
+              Number(a.id) - Number(b.id),
+            )
+            .slice(1)
+            .forEach((pago) => idsRegularizacion.add(Number(pago.id)));
+        });
+
+        setPagos(
+          historial.map((pago) => {
+            const administrativo = pagosDuenaPorId.get(Number(pago.id));
+            const membresia = membresiaPorPago.get(Number(pago.id));
+            return {
+              ...pago,
+              concepto: administrativo?.concepto || "",
+              tiene_comprobante:
+                administrativo?.tiene_comprobante === true,
+              tiene_boleta:
+                administrativo?.tiene_boleta === true ||
+                pago.tiene_boleta === true,
+              membresia: membresia || null,
+              es_regularizacion: idsRegularizacion.has(Number(pago.id)),
+            };
+          }),
+        );
       } catch (err) {
         if (err.name !== "AbortError") {
           setError(err.message);
@@ -61,7 +143,7 @@ function HistorialPagos({ accessToken, volver }) {
     obtenerPagos();
 
     return () => controlador.abort();
-  }, [accessToken, filtros]);
+  }, [accessToken, filtros, actualizacion]);
 
   const convertirFecha = (fecha) => {
     const anio = fecha.getFullYear();
@@ -222,6 +304,31 @@ const exportarExcel = async () => {
     return new Date(fecha).toLocaleString("es-CL");
   };
 
+  const obtenerConcepto = (pago) => {
+    if (pago.membresia) {
+      const categorias = {
+        DIRIGIDA: "Dirigida",
+        MUSCULACION: "Musculación",
+      };
+      const categoria =
+        categorias[pago.membresia.categoria] ||
+        pago.membresia.categoria ||
+        "categoría no informada";
+      return `Membresía ${categoria} · ${
+        pago.membresia.nombre_plan || pago.concepto || "Plan"
+      }`;
+    }
+    if (pago.tipo_pago === "ASISTENTE_EXTERNO") {
+      return pago.es_regularizacion
+        ? `Regularización · ${pago.concepto || "Clase particular"}`
+        : `Asistente externo · ${pago.concepto || "Clase particular"}`;
+    }
+    return pago.concepto || pago.tipo_pago_nombre;
+  };
+  const pagoSeleccionadoActual = pagos.find(
+    (pago) => pago.id === pagoSeleccionado,
+  );
+
   return (
     <div className="panel-contenedor">
       <main className="panel-contenido">
@@ -345,24 +452,70 @@ const exportarExcel = async () => {
             <table className="tabla-pagos">
               <thead>
                 <tr>
-                  <th>Socio</th>
-                  <th>Tipo de pago</th>
+                  <th>Socio / cliente</th>
+                  <th>Concepto</th>
                   <th>Método</th>
-                  <th>Monto</th>
+                  <th>Monto histórico</th>
                   <th>Estado</th>
+                  <th>Reembolsos</th>
                   <th>Fecha</th>
+                  <th>Detalle</th>
                 </tr>
               </thead>
 
               <tbody>
                 {pagos.map((pago) => (
                   <tr key={pago.id}>
-                    <td>{pago.socio_nombre}</td>
-                    <td>{pago.tipo_pago_nombre}</td>
+                    <td>
+                      {pago.socio_nombre ||
+                        pago.asistente_externo?.nombre ||
+                        "Sin socio asociado"}
+                      {pago.asistente_externo?.telefono && (
+                        <small className="pago-cliente-secundario">
+                          Externo · {pago.asistente_externo.telefono}
+                        </small>
+                      )}
+                    </td>
+                    <td>
+                      {obtenerConcepto(pago)}
+                      <small className="pago-cliente-secundario">
+                        {pago.tipo_pago_nombre}
+                      </small>
+                    </td>
                     <td>{pago.metodo_pago_nombre}</td>
                     <td>{formatearMonto(pago.monto)}</td>
                     <td>{pago.estado_nombre}</td>
+                    <td>
+                      {pago.estado_reembolso === "SIN_REEMBOLSO"
+                        ? "Sin reembolsos"
+                        : pago.estado_reembolso}
+                      {pago.monto_reembolsado_confirmado > 0 && (
+                        <small className="pago-cliente-secundario">
+                          Confirmados:{" "}
+                          {formatearMonto(
+                            pago.monto_reembolsado_confirmado,
+                          )}
+                        </small>
+                      )}
+                    </td>
                     <td>{formatearFecha(pago.fecha_pago)}</td>
+                    <td>
+                      <button
+                        type="button"
+                        className="panel-salir"
+                        aria-haspopup="dialog"
+                        aria-expanded={pagoSeleccionado === pago.id}
+                        onClick={() =>
+                          setPagoSeleccionado((actual) =>
+                            actual === pago.id ? null : pago.id,
+                          )
+                        }
+                      >
+                        {pagoSeleccionado === pago.id
+                          ? "Cerrar"
+                          : "Detalle y reembolsos"}
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -374,6 +527,18 @@ const exportarExcel = async () => {
               </p>
             )}
           </div>
+        )}
+
+        {pagoSeleccionadoActual && (
+          <DetallePagoAdmin
+            key={pagoSeleccionado}
+            pago={pagoSeleccionadoActual}
+            accessToken={accessToken}
+            alActualizar={() =>
+              setActualizacion((anterior) => anterior + 1)
+            }
+            cerrar={() => setPagoSeleccionado(null)}
+          />
         )}
       </main>
     </div>

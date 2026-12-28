@@ -143,6 +143,7 @@ CORS_ALLOWED_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
 ]
+CORS_EXPOSE_HEADERS = ["Content-Disposition"]
 
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
@@ -161,4 +162,4 @@ PASSWORD_RESET_URL = os.getenv(
     "http://localhost:8000/api/usuarios/restablecer-contrasena/"
 )
 
-ENROLAMIENTO_PRUEBA_VIDA_OBLIGATORIA = False
+ENROLAMIENTO_PRUEBA_VIDA_OBLIGATORIA = True

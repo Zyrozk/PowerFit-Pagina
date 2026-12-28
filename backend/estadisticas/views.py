@@ -123,18 +123,46 @@ class EstadisticasDuenaView(APIView):
             asistencia=Reserva.Asistencia.ASISTIO,
             clase__fecha__range=(inicio, hoy),
         )
-        externos_registrados = AsistenteExterno.objects.filter(
-            estado_registro=AsistenteExterno.EstadoRegistro.ACTIVO,
+        externos_periodo = AsistenteExterno.objects.filter(
             clase__fecha__range=(inicio, hoy),
         )
-        externos_periodo = externos_registrados.filter(
-            pago__estado=Pago.EstadoPago.APROBADO,
+        externos_registrados = externos_periodo.filter(
+            estado_registro=AsistenteExterno.EstadoRegistro.ACTIVO,
         )
         externos_asistidos = externos_periodo.filter(
-            asistencia=AsistenteExterno.Asistencia.ASISTIO
+            asistencia=AsistenteExterno.Asistencia.ASISTIO,
         )
         externos_ausentes = externos_periodo.filter(
-            asistencia=AsistenteExterno.Asistencia.NO_ASISTIO
+            asistencia=AsistenteExterno.Asistencia.NO_ASISTIO,
+        )
+        pagos_externos_periodo = Pago.objects.filter(
+            tipo_pago=Pago.TipoPago.ASISTENTE_EXTERNO,
+        ).filter(
+            Q(asistentes_externos__clase__fecha__range=(inicio, hoy))
+            | Q(
+                detalles__tipo=PagoDetalle.TipoConcepto.CLASE_PARTICULAR,
+                detalles__asistente_externo__clase__fecha__range=(inicio, hoy),
+            )
+        ).distinct()
+        externos_pagos_pendientes = pagos_externos_periodo.filter(
+            estado=Pago.EstadoPago.PENDIENTE,
+        )
+        externos_pagos_aprobados = pagos_externos_periodo.filter(
+            estado=Pago.EstadoPago.APROBADO,
+        )
+        externos_pagos_rechazados = pagos_externos_periodo.filter(
+            estado=Pago.EstadoPago.RECHAZADO,
+        )
+        externos_con_pago_aprobado = PagoDetalle.objects.filter(
+            tipo=PagoDetalle.TipoConcepto.CLASE_PARTICULAR,
+            asistente_externo__in=externos_asistidos,
+            pago__tipo_pago=Pago.TipoPago.ASISTENTE_EXTERNO,
+            pago__estado=Pago.EstadoPago.APROBADO,
+        ).values("asistente_externo_id")
+        externos_pendientes_regularizacion = externos_asistidos.filter(
+            pago__estado=Pago.EstadoPago.RECHAZADO,
+        ).exclude(
+            pk__in=externos_con_pago_aprobado,
         )
         asistencias_por_fecha = (
             list(reservas_asistidas.values("clase__fecha"))
@@ -305,7 +333,12 @@ class EstadisticasDuenaView(APIView):
                 "socio_id"
             ).distinct().count(),
             "asistentes_externos": externos_registrados.count(),
-            "asistentes_externos_pagos_aprobados": externos_periodo.count(),
+            "asistentes_externos_pagos_pendientes": externos_pagos_pendientes.count(),
+            "asistentes_externos_pagos_aprobados": externos_pagos_aprobados.count(),
+            "asistentes_externos_pagos_rechazados": externos_pagos_rechazados.count(),
+            "asistentes_externos_pendientes_regularizacion": (
+                externos_pendientes_regularizacion.count()
+            ),
             "asistentes_externos_asistieron": externos_asistidos.count(),
             "asistencias": reservas_asistidas.count() + externos_asistidos.count(),
             "inasistencias": no_asistencias_socio + externos_ausentes.count(),
