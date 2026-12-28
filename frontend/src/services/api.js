@@ -1,57 +1,77 @@
 export const API_URL = import.meta.env.VITE_API_URL;
 
 const CLAVE_SESION = "powerfit_sesion";
+const CLAVE_RECORDAR = "powerfit_refresh_recordado";
 
 let sesionActual = null;
 
 function guardarSesion(sesion) {
+  if (sesion.recordar) {
+    localStorage.setItem(CLAVE_RECORDAR, sesion.refreshToken);
+  } else {
+    localStorage.removeItem(CLAVE_RECORDAR);
+  }
   sessionStorage.setItem(
     CLAVE_SESION,
     JSON.stringify({
       access: sesion.accessToken,
-      refresh: sesion.refreshToken,
+      refresh: sesion.recordar ? undefined : sesion.refreshToken,
+      recordar: sesion.recordar,
     })
   );
 }
 
 export function recuperarSesion() {
   try {
-    const datos = JSON.parse(
-      sessionStorage.getItem(CLAVE_SESION)
-    );
-
-    if (
-      typeof datos?.access !== "string" ||
-      typeof datos?.refresh !== "string" ||
-      !datos.access ||
-      !datos.refresh
-    ) {
+    const datos = JSON.parse(sessionStorage.getItem(CLAVE_SESION));
+    const recordado = localStorage.getItem(CLAVE_RECORDAR);
+    if (datos?.recordar) {
+      if (recordado) {
+        return { access: datos.access || "", refresh: recordado, recordar: true };
+      }
       sessionStorage.removeItem(CLAVE_SESION);
       return null;
     }
-
-    return datos;
+    if (typeof datos?.access === "string" && typeof datos?.refresh === "string" &&
+        datos.access && datos.refresh) {
+      return { access: datos.access, refresh: datos.refresh, recordar: false };
+    }
+    if (recordado) {
+      return { access: "", refresh: recordado, recordar: true };
+    }
+    sessionStorage.removeItem(CLAVE_SESION);
+    return null;
   } catch {
     sessionStorage.removeItem(CLAVE_SESION);
+    localStorage.removeItem(CLAVE_RECORDAR);
     return null;
   }
 }
 
-export function configurarSesion(tokens, alExpirar) {
+export function configurarSesion(tokens, alExpirar, recordar = tokens.recordar === true) {
   sesionActual = {
-    accessToken: tokens.access,
+    accessToken: tokens.access || "",
     refreshToken: tokens.refresh,
+    recordar,
     renovacion: null,
     alExpirar,
   };
-
   guardarSesion(sesionActual);
 }
 
 export function limpiarSesion() {
   sesionActual = null;
   sessionStorage.removeItem(CLAVE_SESION);
+  localStorage.removeItem(CLAVE_RECORDAR);
 }
+
+window.addEventListener("storage", (evento) => {
+  if ((evento.key === CLAVE_RECORDAR || evento.key === null) &&
+      !localStorage.getItem(CLAVE_RECORDAR) && sesionActual?.recordar) {
+    const sesion = sesionActual;
+    expirarSesion(sesion);
+  }
+});
 
 function expirarSesion(sesion) {
   if (sesionActual !== sesion) {
@@ -77,6 +97,14 @@ async function renovarToken(sesion) {
   }
 
   sesion.renovacion = (async () => {
+    if (sesion.recordar) {
+      const actual = localStorage.getItem(CLAVE_RECORDAR);
+      if (!actual) {
+        expirarSesion(sesion);
+        throw new Error("Debes iniciar sesión nuevamente.");
+      }
+      sesion.refreshToken = actual;
+    }
     const respuesta = await fetch(
       `${API_URL}/token/refresh/`,
       {
@@ -106,7 +134,8 @@ async function renovarToken(sesion) {
 
     const datos = await respuesta.json();
 
-    if (sesionActual !== sesion) {
+    if (sesionActual !== sesion ||
+        (sesion.recordar && !localStorage.getItem(CLAVE_RECORDAR))) {
       throw new Error("La sesión ya no está disponible.");
     }
 
@@ -154,7 +183,7 @@ export async function apiFetch(url, opciones = {}) {
     });
   };
 
-  const tokenUtilizado = sesion.accessToken;
+  const tokenUtilizado = sesion.accessToken || await renovarToken(sesion);
 
   let respuesta = await ejecutarSolicitud(
     tokenUtilizado

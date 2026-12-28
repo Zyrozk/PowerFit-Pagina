@@ -23,7 +23,7 @@ def fin_clase(clase):
 
 def puede_reservar_hasta(clase, ahora=None):
     ahora = ahora or timezone.now()
-    return ahora <= inicio_clase(clase) + timedelta(
+    return ahora < fin_clase(clase) and ahora <= inicio_clase(clase) + timedelta(
         minutes=VENTANA_RESERVA_ASISTENCIA_MINUTOS
     )
 

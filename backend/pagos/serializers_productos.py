@@ -1,4 +1,7 @@
+from django.urls import reverse
 from rest_framework import serializers
+
+from .imagenes_bebidas import validar_imagen_bebida
 
 from membresias.models import CreditoClaseParticular, Reserva
 
@@ -6,9 +9,44 @@ from .models import AsistenteExterno, Bebida, Pago, PagoDetalle, Reembolso
 
 
 class BebidaSerializer(serializers.ModelSerializer):
+    imagen_url = serializers.SerializerMethodField()
+    imagen = serializers.FileField(write_only=True, required=False, allow_empty_file=False)
+    eliminar_imagen = serializers.BooleanField(write_only=True, required=False)
+    precio_clp = serializers.IntegerField(min_value=1, max_value=2147483647)
+
     class Meta:
         model = Bebida
-        fields = ["id", "nombre", "precio_clp", "stock", "activa", "fecha_actualizacion"]
+        fields = [
+            "id", "nombre", "descripcion", "imagen", "imagen_url", "eliminar_imagen",
+            "precio_clp", "stock", "activa", "fecha_actualizacion",
+        ]
+        read_only_fields = ["id", "imagen_url", "fecha_actualizacion"]
+
+    def get_imagen_url(self, obj):
+        if not obj.imagen:
+            return None
+        url = reverse("bebida-imagen", kwargs={"pk": obj.pk})
+        request = self.context.get("request")
+        return request.build_absolute_uri(url) if request else url
+
+    def validate_imagen(self, archivo):
+        return validar_imagen_bebida(archivo)
+
+    def validate(self, attrs):
+        if attrs.get("eliminar_imagen") and "imagen" in attrs:
+            raise serializers.ValidationError(
+                {"imagen": "Debes elegir entre reemplazar o eliminar la imagen."}
+            )
+        return attrs
+
+    def create(self, validated_data):
+        validated_data.pop("eliminar_imagen", None)
+        return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        if validated_data.pop("eliminar_imagen", False):
+            validated_data["imagen"] = ""
+        return super().update(instance, validated_data)
 
 
 class PagoDetalleSerializer(serializers.ModelSerializer):

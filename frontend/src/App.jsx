@@ -14,6 +14,7 @@ import RecuperarContrasena from "./components/RecuperarContrasena";
 function App() {
   const [usuario, setUsuario] = useState("");
   const [contrasena, setContrasena] = useState("");
+  const [recordar, setRecordar] = useState(false);
   const [error, setError] = useState("");
   const [cargando, setCargando] = useState(false);
   const [sesion, setSesion] = useState(null);
@@ -173,7 +174,7 @@ function App() {
         );
       }
 
-      configurarSesion(tokens, sesionExpirada);
+      configurarSesion(tokens, sesionExpirada, recordar);
 
       setSesion({
         usuario: perfil,
@@ -191,7 +192,9 @@ function App() {
   };
 
   const cerrarSesion = () => {
+    if (!window.confirm("¿Estás segura de que deseas cerrar sesión?")) return;
     limpiarSesion();
+    setRecordar(false);
     setSesion(null);
     setUsuario("");
     setContrasena("");
@@ -300,6 +303,16 @@ function App() {
               required
             />
           </div>
+          <label className="recordar-sesion">
+            <input
+              type="checkbox"
+              checked={recordar}
+              onChange={(e) => setRecordar(e.target.checked)}
+              disabled={cargando}
+            />
+            <span>Recordar sesión en este dispositivo</span>
+          </label>
+          <p className="recordar-aviso">Usa esta opción solo en un equipo de confianza.</p>
           <button
             type="button"
             className="boton-olvidar-contrasena"

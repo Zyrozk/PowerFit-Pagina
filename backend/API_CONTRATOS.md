@@ -889,3 +889,23 @@ al exportar. Los montos son numéricos en CLP y la fecha se guarda como fecha Ex
 El listado `GET /api/pagos/duena/` también expone los campos de solo lectura
 `monto_reembolsado_confirmado` y `estado_reembolso`, con las mismas reglas
 que el historial de pagos del socio.
+
+## Catálogo de bebidas: descripción e imagen
+
+Los campos nuevos son opcionales: `descripcion` (máximo 500 caracteres, por defecto
+vacío) e `imagen_url` (nulo si no hay fotografía). El listado conserva los demás
+campos y los permisos actuales. Se mantienen los POST/PATCH JSON anteriores.
+
+Dueña: POST /api/pagos/bebidas/administrar/ y PATCH /api/pagos/bebidas/administrar/{id}/
+aceptan también multipart con `nombre`, `precio_clp`, `stock`, `activa`,
+`descripcion` e `imagen` opcional JPG/PNG/WEBP (10 MB, al menos 100x100, hasta
+25 megapíxeles). El servidor redimensiona y guarda JPEG sin metadatos originales.
+En edición, omitir imagen conserva la anterior; `eliminar_imagen=true` la quita.
+No se permite reemplazar y eliminar en una misma solicitud.
+
+GET /api/pagos/bebidas/{id}/imagen/ requiere autenticación, devuelve JPEG, y
+respeta visibilidad de catálogo (DUENA todas, SOCIO/COACH solo activas).
+Los precios históricos y pagos no se alteran.
+
+La reserva se rechaza si la clase ya terminó, además del límite existente
+de 20 minutos después de su inicio; no cambia la regla de asistencia.

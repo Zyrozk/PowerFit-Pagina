@@ -887,3 +887,26 @@ body:has(.pago-detalle-admin[open]) {
     font-size: 22px;
   }
 }
+
+.recordar-sesion {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: #33463a;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.recordar-sesion input {
+  width: 18px;
+  height: 18px;
+  accent-color: #198754;
+  flex-shrink: 0;
+}
+
+.recordar-aviso {
+  margin: -8px 0 0;
+  color: #526359;
+  font-size: 12px;
+}

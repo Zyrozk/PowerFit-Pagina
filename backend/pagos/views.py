@@ -291,19 +291,36 @@ class DetallesPagoView(APIView):
         )
 
 
+class BebidaImagenView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        qs = Bebida.objects.all()
+        if request.user.rol in ("SOCIO", "COACH"):
+            qs = qs.filter(activa=True)
+        elif request.user.rol != "DUENA":
+            raise PermissionDenied("No tienes permiso para consultar bebidas.")
+        bebida = get_object_or_404(qs, pk=pk)
+        if not bebida.imagen:
+            raise NotFound("La bebida no tiene imagen.")
+        try:
+            archivo = bebida.imagen.open("rb")
+        except (FileNotFoundError, OSError):
+            raise NotFound("No se encontró la imagen.")
+        respuesta = FileResponse(archivo, content_type="image/jpeg")
+        respuesta["Cache-Control"] = "private, no-store"
+        return respuesta
+
+
 class BebidaDuenaView(APIView):
     permission_classes = [IsAuthenticated, EsDuena]
+    parser_classes = [parsers.MultiPartParser, parsers.FormParser, parsers.JSONParser]
 
     def post(self, request):
-        serializer = BebidaSerializer(data=request.data)
+        serializer = BebidaSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
-        bebida = Bebida.objects.create(
-            nombre=serializer.validated_data["nombre"].strip(),
-            precio_clp=serializer.validated_data["precio_clp"],
-            stock=serializer.validated_data["stock"],
-            activa=serializer.validated_data.get("activa", True),
-        )
-        return Response(BebidaSerializer(bebida).data, status=201)
+        bebida = serializer.save()
+        return Response(BebidaSerializer(bebida, context={"request": request}).data, status=201)
 
     def patch(self, request, pk):
         with transaction.atomic():
@@ -311,13 +328,20 @@ class BebidaDuenaView(APIView):
                 Bebida.objects.select_for_update(),
                 pk=pk,
             )
+            imagen_anterior = bebida.imagen.name
+            almacenamiento = bebida.imagen.storage
             serializer = BebidaSerializer(
                 bebida,
                 data=request.data,
                 partial=True,
+                context={"request": request},
             )
             serializer.is_valid(raise_exception=True)
-            serializer.save()
+            bebida = serializer.save()
+            if imagen_anterior and imagen_anterior != bebida.imagen.name:
+                transaction.on_commit(
+                    lambda: almacenamiento.delete(imagen_anterior), robust=True,
+                )
         return Response(serializer.data)
 
 

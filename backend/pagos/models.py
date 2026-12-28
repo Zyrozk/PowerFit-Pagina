@@ -89,6 +89,8 @@ class Pago(models.Model):
 
 class Bebida(models.Model):
     nombre = models.CharField(max_length=100)
+    descripcion = models.TextField(max_length=500, blank=True, default="")
+    imagen = models.ImageField(upload_to="bebidas/", blank=True, default="")
     precio_clp = models.PositiveIntegerField()
     stock = models.PositiveIntegerField(default=0)
     activa = models.BooleanField(default=True)

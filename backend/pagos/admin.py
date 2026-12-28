@@ -72,7 +72,7 @@ class BebidaAdmin(admin.ModelAdmin):
     list_display = ("id", "nombre", "precio_clp", "stock", "activa", "fecha_actualizacion")
     list_filter = ("activa",)
     search_fields = ("nombre",)
-    readonly_fields = ("fecha_actualizacion",)
+    readonly_fields = ("fecha_actualizacion", "imagen")
 
     def save_model(self, request, obj, form, change):
         with transaction.atomic():

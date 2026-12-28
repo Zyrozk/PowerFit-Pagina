@@ -219,6 +219,12 @@ def validar_clase(clase):
     )
 
     ahora = timezone.now()
+    fin = timezone.make_aware(
+        datetime.combine(clase.fecha, clase.hora_fin),
+        timezone.get_current_timezone(),
+    )
+    if ahora >= fin:
+        raise ValidationError("La clase ya finalizó y no admite nuevas reservas.")
     limite = inicio + timedelta(minutes=20)
     if not clase.activa or ahora > limite:
         raise ValidationError(

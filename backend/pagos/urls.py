@@ -9,6 +9,7 @@ from .views import (
     BoletaPagoSocioView,
     BebidasView,
     BebidaDuenaView,
+    BebidaImagenView,
     ComprarBebidasView,
     DetalleEntregaView,
     BebidasPendientesEntregaView,
@@ -62,6 +63,7 @@ urlpatterns = [
     name="datos-bancarios"
     ),
     path("bebidas/", BebidasView.as_view(), name="bebidas"),
+    path("bebidas/<int:pk>/imagen/", BebidaImagenView.as_view(), name="bebida-imagen"),
     path("bebidas/administrar/", BebidaDuenaView.as_view(), name="bebidas-administrar"),
     path("bebidas/administrar/<int:pk>/", BebidaDuenaView.as_view(), name="bebida-administrar-detalle"),
     path("bebidas/comprar/", ComprarBebidasView.as_view(), name="comprar-bebidas"),
