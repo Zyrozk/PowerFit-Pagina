@@ -37,7 +37,7 @@ from .models import (
     Reserva,
     PlanMembresia,
     CreditoClaseParticular,
-    sumar_mes,
+    sumar_meses,
 )
 
 from .serializers import (
@@ -264,6 +264,8 @@ class PlanesView(APIView):
                 "codigo": plan.codigo,
                 "nombre": plan.nombre,
                 "clases": plan.clases,
+                "duracion_meses": plan.duracion_meses,
+                "clases_totales": plan.clases_totales,
                 "precio_clp": plan.precio_clp,
                 "categoria": plan.categoria,
             }
@@ -281,6 +283,8 @@ class PlanesView(APIView):
             "codigo": "CLASE_PARTICULAR",
             "nombre": "Clase particular",
             "clases": 1,
+            "duracion_meses": 1,
+            "clases_totales": 1,
             "precio_clp": precio_particular.precio_clp,
             "categoria": CategoriaClase.DIRIGIDA,
         })
@@ -471,6 +475,21 @@ class ComprarPlanView(APIView):
                 categoria
             )
 
+            for campo, valor in (
+                ("duracion_esperada", plan_configurado.duracion_meses),
+                ("clases_por_mes_esperadas", plan_configurado.clases),
+            ):
+                informado = request.data.get(campo)
+                if informado is None and plan_configurado.duracion_meses == 1:
+                    continue
+                if informado is None:
+                    raise ValidationError("Actualiza la aplicación para contratar planes de varios meses.")
+                if (
+                    isinstance(informado, bool)
+                    or str(informado) != str(valor)
+                ):
+                    raise ValidationError("El plan cambió. Vuelve al resumen y confirma las condiciones actualizadas.")
+
             pago = Pago.objects.create(
                 socio=request.user,
                 tipo_pago=Pago.TipoPago.MEMBRESIA,
@@ -486,7 +505,9 @@ class ComprarPlanView(APIView):
                 plan=plan_configurado.codigo,
                 nombre_plan=plan_configurado.nombre,
                 categoria=plan_configurado.categoria,
-                clases_totales=plan_configurado.clases,
+                clases_totales=plan_configurado.clases_totales,
+                duracion_meses=plan_configurado.duracion_meses,
+                clases_por_mes=plan_configurado.clases,
                 clases_restantes=plan_configurado.clases
             )
 
@@ -576,8 +597,9 @@ class ResolverMembresiaView(APIView):
 
                 membresia.fecha_aprobacion = ahora
 
-                membresia.fecha_vencimiento = sumar_mes(
-                    timezone.localdate(ahora)
+                membresia.fecha_vencimiento = sumar_meses(
+                    timezone.localdate(ahora),
+                    membresia.duracion_meses,
                 )
 
                 pago.estado = (
@@ -836,8 +858,9 @@ class ReservarClaseView(APIView):
                             )
                         })
 
+                    periodo = membresia.sincronizar_cupos()
                     if (
-                        not membresia.vigente
+                        periodo is None
                         or membresia.clases_restantes == 0
                     ):
 
@@ -853,6 +876,13 @@ class ReservarClaseView(APIView):
                                 "La fecha de la clase está fuera "
                                 "de la vigencia de tu membresía."
                             )
+                        })
+
+                    if (
+                        membresia.periodo_para_fecha(clase.fecha) != periodo
+                    ):
+                        raise ValidationError({
+                            "membresia": "La clase corresponde a otro período mensual. Puedes reservar cuando se renueven tus cupos."
                         })
 
                     membresia.clases_restantes -= 1
@@ -1121,14 +1151,7 @@ class CancelarReservaView(APIView):
                 membresia = (
                     Membresia.objects.select_for_update().get(pk=reserva.membresia_id)
                 )
-                if (
-                    membresia.clases_restantes < membresia.clases_totales
-                    and membresia.fecha_vencimiento
-                    and reserva.clase.fecha < membresia.fecha_vencimiento
-                ):
-                    membresia.clases_restantes += 1
-                    membresia.save(update_fields=["clases_restantes"])
-                    reserva.clase_devuelta = True
+                membresia.devolver_cupo(reserva)
 
             devolver_credito_por_reserva(reserva)
 
@@ -1273,21 +1296,7 @@ class RegistrarAsistenciaView(APIView):
                     .get(pk=reserva.membresia_id)
                 )
 
-                if (
-                    membresia.vigente
-                    and membresia.clases_restantes
-                    < membresia.clases_totales
-                ):
-
-                    membresia.clases_restantes += 1
-
-                    membresia.save(
-                        update_fields=[
-                            "clases_restantes"
-                        ]
-                    )
-
-                    reserva.clase_devuelta = True
+                membresia.devolver_cupo(reserva)
 
             reserva.asistencia = asistencia
 

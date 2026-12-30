@@ -164,3 +164,27 @@ class ClaseAPITests(APITestCase):
             respuesta.status_code,
             401
         )
+
+    def test_catalogo_admite_intervalos_solapados_pero_no_duplicados(self):
+        self.client.force_authenticate(user=self.duena)
+        datos = {"hora_inicio": "17:20:00", "hora_fin": "18:10:00"}
+        respuesta = self.client.post("/api/clases/horarios/", datos, format="json")
+        self.assertEqual(respuesta.status_code, 201, respuesta.data)
+        respuesta = self.client.post("/api/clases/horarios/", datos, format="json")
+        self.assertEqual(respuesta.status_code, 400)
+
+    def test_solapamiento_se_valida_por_fecha_y_no_por_catalogo(self):
+        self.client.force_authenticate(user=self.duena)
+        HorarioClase.objects.create(hora_inicio=time(17, 20), hora_fin=time(18, 10))
+        HorarioClase.objects.create(hora_inicio=time(17, 0), hora_fin=time(18, 0))
+        respuesta = self.client.post("/api/clases/", self.datos, format="json")
+        self.assertEqual(respuesta.status_code, 201, respuesta.data)
+        otra = dict(self.datos, hora_inicio="17:20:00", hora_fin="18:10:00")
+        respuesta = self.client.post("/api/clases/", otra, format="json")
+        self.assertEqual(respuesta.status_code, 400)
+        otra["fecha"] = (self.fecha + timedelta(days=1)).isoformat()
+        respuesta = self.client.post("/api/clases/", otra, format="json")
+        self.assertEqual(respuesta.status_code, 201, respuesta.data)
+        contigua = dict(self.datos, hora_inicio="17:00:00", hora_fin="18:00:00")
+        respuesta = self.client.post("/api/clases/", contigua, format="json")
+        self.assertEqual(respuesta.status_code, 201, respuesta.data)

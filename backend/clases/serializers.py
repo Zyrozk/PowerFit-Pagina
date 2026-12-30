@@ -401,23 +401,6 @@ class HorarioClaseSerializer(serializers.ModelSerializer):
                     )
                 })
 
-            superpuestos = HorarioClase.objects.filter(
-                hora_inicio__lt=fin,
-                hora_fin__gt=inicio
-            )
-
-            if self.instance:
-                superpuestos = superpuestos.exclude(
-                    pk=self.instance.pk
-                )
-
-            if superpuestos.exists():
-                raise serializers.ValidationError({
-                    "hora_inicio": (
-                        "Este horario se superpone con otro existente."
-                    )
-                })
-
         return attrs
 
     def create(self, validated_data):

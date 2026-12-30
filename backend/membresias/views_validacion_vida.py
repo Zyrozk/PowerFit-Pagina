@@ -639,11 +639,12 @@ class ValidarPruebaVidaView(APIView):
                     .get(pk=reserva.membresia_id)
                 )
 
-                clases_antes = membresia.clases_restantes
+                membresia.sincronizar_cupos()
+                clases_antes = membresia.saldo_periodo_reserva(reserva)
 
                 if reserva.clase_devuelta:
 
-                    if membresia.clases_restantes < 1:
+                    if not membresia.revertir_cupo_devuelto(reserva):
 
                         resolver_desafio(
                             desafio,
@@ -658,15 +659,7 @@ class ValidarPruebaVidaView(APIView):
                             status.HTTP_409_CONFLICT
                         )
 
-                    membresia.clases_restantes -= 1
-
-                    membresia.save(
-                        update_fields=["clases_restantes"]
-                    )
-
-                    reserva.clase_devuelta = False
-
-                clases_despues = membresia.clases_restantes
+                clases_despues = membresia.saldo_periodo_reserva(reserva)
 
             reserva.asistencia = Reserva.Asistencia.ASISTIO
 

@@ -2,7 +2,7 @@ import uuid
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import connections, models, router, transaction
 
 
 class CategoriaClase(models.TextChoices):
@@ -163,21 +163,6 @@ class HorarioClase(models.Model):
                 raise ValidationError({
                     "hora_fin": (
                         "La hora de término debe ser posterior al inicio."
-                    )
-                })
-
-            superpuestos = HorarioClase.objects.filter(
-                hora_inicio__lt=self.hora_fin,
-                hora_fin__gt=self.hora_inicio
-            ).exclude(
-                pk=self.pk
-            )
-
-            if superpuestos.exists():
-
-                raise ValidationError({
-                    "hora_inicio": (
-                        "Este horario se superpone con otro existente."
                     )
                 })
 
@@ -368,10 +353,20 @@ class Clase(models.Model):
                 })
 
     def save(self, *args, **kwargs):
-
-        self.full_clean()
-
-        return super().save(*args, **kwargs)
+        alias = kwargs.get("using") or router.db_for_write(type(self), instance=self)
+        with transaction.atomic(using=alias):
+            if self.fecha and connections[alias].vendor == "postgresql":
+                fecha = self.fecha
+                if isinstance(fecha, str):
+                    from datetime import date
+                    fecha = date.fromisoformat(fecha)
+                with connections[alias].cursor() as cursor:
+                    cursor.execute(
+                        "SELECT pg_advisory_xact_lock(%s, %s)",
+                        [913284, fecha.toordinal()],
+                    )
+            self.full_clean()
+            return super().save(*args, **kwargs)
 
     def __str__(self):
 

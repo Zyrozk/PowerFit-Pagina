@@ -333,36 +333,21 @@ class CambioExcepcionalAsistenciaView(APIView):
                     .select_for_update()
                     .get(pk=reserva.membresia_id)
                 )
-                clases_antes = membresia.clases_restantes
+                membresia.sincronizar_cupos()
+                clases_antes = membresia.saldo_periodo_reserva(reserva)
 
                 if nueva_asistencia == Reserva.Asistencia.ASISTIO:
                     if reserva.clase_devuelta:
-                        if membresia.clases_restantes < 1:
+                        if not membresia.revertir_cupo_devuelto(reserva):
                             raise ValidationError(
                                 'No se puede revertir la devolución: '
                                 'la membresía no tiene clases disponibles.'
                             )
 
-                        membresia.clases_restantes -= 1
-                        reserva.clase_devuelta = False
-                        membresia.save(
-                            update_fields=['clases_restantes']
-                        )
-
                 elif nueva_asistencia == Reserva.Asistencia.NO_ASISTIO:
-                    if (
-                        not reserva.clase_devuelta
-                        and membresia.vigente
-                        and membresia.clases_restantes
-                        < membresia.clases_totales
-                    ):
-                        membresia.clases_restantes += 1
-                        reserva.clase_devuelta = True
-                        membresia.save(
-                            update_fields=['clases_restantes']
-                        )
+                    membresia.devolver_cupo(reserva)
 
-                clases_despues = membresia.clases_restantes
+                clases_despues = membresia.saldo_periodo_reserva(reserva)
 
             reserva.asistencia = nueva_asistencia
             reserva.fecha_registro_asistencia = timezone.now()

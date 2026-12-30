@@ -638,9 +638,11 @@ class RegistrarAsistenteExternoView(APIView):
                 raise PermissionDenied("Solo puedes registrar asistentes en tus clases asignadas.")
             if not clase.activa:
                 raise ValidationError("La clase no está activa.")
-            from membresias.servicios_horarios import puede_reservar_hasta
+            from membresias.servicios_horarios import fin_clase, puede_reservar_hasta
+            if timezone.now() >= fin_clase(clase):
+                raise ValidationError({"detail": "La clase ya finalizó y no permite registrar asistentes externos."})
             if not puede_reservar_hasta(clase):
-                raise ValidationError("Solo se puede registrar hasta 20 minutos después del inicio.")
+                raise ValidationError({"detail": "Solo se puede registrar hasta 20 minutos después del inicio de la clase."})
 
             inscritos = clase.reservas.filter(
                 estado__in=["CONFIRMADA", "PENDIENTE"]

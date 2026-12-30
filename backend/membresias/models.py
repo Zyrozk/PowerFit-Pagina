@@ -9,15 +9,15 @@ from django.db import models
 from django.utils import timezone
 from clases.models import CategoriaClase
 
-def sumar_mes(fecha):
-    anio = fecha.year + (fecha.month // 12)
-    mes = (fecha.month % 12) + 1
+def sumar_meses(fecha, meses):
+    absoluto = fecha.year * 12 + fecha.month - 1 + meses
+    anio, mes = divmod(absoluto, 12)
+    mes += 1
+    return date(anio, mes, min(fecha.day, monthrange(anio, mes)[1]))
 
-    return date(
-        anio,
-        mes,
-        min(fecha.day, monthrange(anio, mes)[1])
-    )
+
+def sumar_mes(fecha):
+    return sumar_meses(fecha, 1)
 
 
 def generar_token_qr():
@@ -43,6 +43,11 @@ class PlanMembresia(models.Model):
     precio_clp = models.PositiveIntegerField()
 
     clases = models.PositiveSmallIntegerField()
+    duracion_meses = models.PositiveSmallIntegerField(default=1)
+
+    @property
+    def clases_totales(self):
+        return self.clases * self.duracion_meses
     categoria = models.CharField(
     max_length=15,
     choices=CategoriaClase.choices,
@@ -151,6 +156,116 @@ class Membresia(models.Model):
     clases_totales = models.PositiveSmallIntegerField()
 
     clases_restantes = models.PositiveSmallIntegerField()
+    duracion_meses = models.PositiveSmallIntegerField(default=1)
+    clases_por_mes = models.PositiveSmallIntegerField(null=True, blank=True)
+    periodo_cupos = models.PositiveSmallIntegerField(default=0)
+    saldos_periodos_anteriores = models.JSONField(default=dict, blank=True)
+
+    @property
+    def cupo_mensual(self):
+        return self.clases_por_mes if self.clases_por_mes is not None else self.clases_totales
+
+    def periodo_para_fecha(self, fecha):
+        if not self.fecha_vencimiento or fecha >= self.fecha_vencimiento:
+            return None
+        if self.duracion_meses == 1:
+            return 0
+        if self.fecha_aprobacion is None:
+            return None
+        inicio = timezone.localdate(self.fecha_aprobacion)
+        if fecha < inicio:
+            return None
+        meses = (fecha.year - inicio.year) * 12 + fecha.month - inicio.month
+        if fecha < sumar_meses(inicio, meses):
+            meses -= 1
+        return meses if 0 <= meses < self.duracion_meses else None
+
+    def periodo_en_curso(self, hoy):
+        if self.estado != self.Estado.ACTIVA:
+            return None
+        return self.periodo_para_fecha(hoy)
+
+    @property
+    def periodo_vigente(self):
+        return self.periodo_en_curso(timezone.localdate())
+
+    @property
+    def saldo_actual(self):
+        periodo = self.periodo_vigente
+        if periodo is not None and periodo > self.periodo_cupos:
+            return self.cupo_mensual
+        return self.clases_restantes
+
+    @property
+    def fin_periodo_actual(self):
+        periodo = self.periodo_vigente
+        if periodo is None:
+            return None
+        if self.duracion_meses == 1 or self.fecha_aprobacion is None:
+            return self.fecha_vencimiento
+        return min(
+            sumar_meses(timezone.localdate(self.fecha_aprobacion), periodo + 1),
+            self.fecha_vencimiento,
+        )
+
+    @property
+    def proxima_renovacion(self):
+        fin = self.fin_periodo_actual
+        return fin if fin is not None and fin < self.fecha_vencimiento else None
+
+    def sincronizar_cupos(self):
+        periodo = self.periodo_en_curso(timezone.localdate())
+        if periodo is None or periodo <= self.periodo_cupos:
+            return periodo
+        saldos = dict(self.saldos_periodos_anteriores or {})
+        saldos[str(self.periodo_cupos)] = self.clases_restantes
+        self.saldos_periodos_anteriores = saldos
+        self.periodo_cupos = periodo
+        self.clases_restantes = self.cupo_mensual
+        self.save(update_fields=[
+            "saldos_periodos_anteriores", "periodo_cupos", "clases_restantes"
+        ])
+        return periodo
+
+    def saldo_periodo_reserva(self, reserva):
+        periodo = self.periodo_para_fecha(reserva.clase.fecha)
+        if periodo is None:
+            return self.clases_restantes if self.duracion_meses == 1 else 0
+        if periodo == self.periodo_cupos:
+            return self.clases_restantes
+        return (self.saldos_periodos_anteriores or {}).get(str(periodo), self.cupo_mensual)
+
+    def devolver_cupo(self, reserva):
+        periodo = self.sincronizar_cupos()
+        if (
+            reserva.clase_devuelta
+            or periodo is None
+            or self.periodo_para_fecha(reserva.clase.fecha) != periodo
+            or self.clases_restantes >= self.cupo_mensual
+        ):
+            return False
+        self.clases_restantes += 1
+        self.save(update_fields=["clases_restantes"])
+        reserva.clase_devuelta = True
+        return True
+
+    def revertir_cupo_devuelto(self, reserva):
+        self.sincronizar_cupos()
+        periodo = self.periodo_para_fecha(reserva.clase.fecha)
+        if periodo is None and self.duracion_meses == 1:
+            periodo = 0
+        if periodo is None or self.saldo_periodo_reserva(reserva) < 1:
+            return False
+        if periodo == self.periodo_cupos:
+            self.clases_restantes -= 1
+            self.save(update_fields=["clases_restantes"])
+        else:
+            saldos = dict(self.saldos_periodos_anteriores or {})
+            saldos[str(periodo)] = self.saldo_periodo_reserva(reserva) - 1
+            self.saldos_periodos_anteriores = saldos
+            self.save(update_fields=["saldos_periodos_anteriores"])
+        reserva.clase_devuelta = False
+        return True
 
     fecha_solicitud = models.DateTimeField(
         auto_now_add=True

@@ -314,9 +314,12 @@ const exportarExcel = async () => {
         categorias[pago.membresia.categoria] ||
         pago.membresia.categoria ||
         "categoría no informada";
+      const meses = Number(pago.membresia.duracion_meses || 1);
+      const cupos = Number(pago.membresia.clases_por_mes || pago.membresia.clases_totales);
+      const periodo = meses > 1 && cupos > 0 ? ` · ${meses} meses · ${cupos} clases/mes` : "";
       return `Membresía ${categoria} · ${
         pago.membresia.nombre_plan || pago.concepto || "Plan"
-      }`;
+      }${periodo}`;
     }
     if (pago.tipo_pago === "ASISTENTE_EXTERNO") {
       return pago.es_regularizacion

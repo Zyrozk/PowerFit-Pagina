@@ -64,16 +64,7 @@ class Command(BaseCommand):
                         .get(pk=reserva.membresia_id)
                     )
 
-                    if (
-                        membresia.vigente
-                        and membresia.clases_restantes < membresia.clases_totales
-                    ):
-                        membresia.clases_restantes += 1
-                        membresia.save(
-                            update_fields=["clases_restantes"]
-                        )
-
-                        reserva.clase_devuelta = True
+                    if membresia.devolver_cupo(reserva):
                         devueltas += 1
 
                 reserva.asistencia = Reserva.Asistencia.NO_ASISTIO

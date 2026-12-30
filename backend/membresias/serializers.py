@@ -10,6 +10,7 @@ from clases.models import Clase, TipoClase
 
 
 class PlanMembresiaSerializer(serializers.ModelSerializer):
+    clases_totales = serializers.IntegerField(read_only=True)
 
     class Meta:
         model = PlanMembresia
@@ -20,6 +21,8 @@ class PlanMembresiaSerializer(serializers.ModelSerializer):
             "nombre",
             "precio_clp",
             "clases",
+            "duracion_meses",
+            "clases_totales",
             "categoria",
             "fecha_creacion",
             "fecha_actualizacion"
@@ -64,6 +67,12 @@ class PlanMembresiaSerializer(serializers.ModelSerializer):
         return value
 
     def validate(self, attrs):
+        duracion = attrs.get("duracion_meses", getattr(self.instance, "duracion_meses", 1))
+        clases = attrs.get("clases", getattr(self.instance, "clases", 0))
+        if not 1 <= duracion <= 120:
+            raise serializers.ValidationError({"duracion_meses": "Indica entre 1 y 120 meses."})
+        if clases * duracion > 32767:
+            raise serializers.ValidationError({"clases": "El total del plan no puede superar 32767 clases."})
         categoria = attrs.get(
             "categoria",
             getattr(self.instance, "categoria", None)
@@ -132,6 +141,10 @@ class ConfiguracionPrecioSerializer(serializers.ModelSerializer):
 
 
 class MembresiaSerializer(serializers.ModelSerializer):
+    clases_restantes = serializers.IntegerField(source="saldo_actual", read_only=True)
+    clases_por_mes = serializers.IntegerField(source="cupo_mensual", read_only=True)
+    fin_periodo_actual = serializers.DateField(read_only=True)
+    proxima_renovacion = serializers.DateField(read_only=True)
 
     vigente = serializers.BooleanField(
         read_only=True
@@ -158,6 +171,10 @@ class MembresiaSerializer(serializers.ModelSerializer):
             "estado",
             "clases_totales",
             "clases_restantes",
+            "clases_por_mes",
+            "duracion_meses",
+            "fin_periodo_actual",
+            "proxima_renovacion",
             "fecha_solicitud",
             "fecha_aprobacion",
             "fecha_vencimiento",
@@ -213,7 +230,7 @@ class ReservaSerializer(serializers.ModelSerializer):
     coach_nombre = serializers.SerializerMethodField()
 
     clases_restantes = serializers.IntegerField(
-        source="membresia.clases_restantes",
+        source="membresia.saldo_actual",
         read_only=True,
         allow_null=True
     )

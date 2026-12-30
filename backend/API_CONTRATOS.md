@@ -909,3 +909,38 @@ Los precios históricos y pagos no se alteran.
 
 La reserva se rechaza si la clase ya terminó, además del límite existente
 de 20 minutos después de su inicio; no cambia la regla de asistencia.
+
+## V16: planes de duración configurable y cupos mensuales
+
+- El catálogo de planes conserva `clases` como cupos de cada mes,
+  `precio_clp` como precio de toda la vigencia (según los campos existentes
+  del catálogo), y agrega `duracion_meses` (entero, 1 a 120) y
+  `clases_totales` calculado (clases × duración, máximo 32767).
+- Para comprar, se preservan los campos históricos; las condiciones
+  esperadas se envían en `duracion_esperada` y
+  `clases_por_mes_esperadas` (obligatorias para planes de varios meses).
+  El servidor rechaza condiciones desactualizadas antes de crear el pago.
+- La membresía conserva las condiciones contratadas incluso si se edita
+  el catálogo. En la aprobación comienza el primer mes calendario.
+  La respuesta incluye `duracion_meses`, `clases_por_mes`,
+  `clases_totales`, `clases_restantes` (saldo del período actual),
+  `fin_periodo_actual` (fecha exclusiva) y `proxima_renovacion`
+  (nula si no existe otro período). No se acumulan cupos sin usar.
+- Una fecha de reserva debe pertenecer al período en curso. Cancelaciones,
+  inasistencias y correcciones de asistencia no trasladan cupos de un período
+  anterior al actual. La renovación es automática al consultar/mutar el saldo;
+  no requiere una tarea nueva. La tarea de inasistencias existente sigue siendo necesaria.
+- Ejemplo: plan de tres meses, 10 cupos mensuales, $95.000 total. Aprobado el
+  31 de enero, comienza el período siguiente el último día de febrero, el
+  siguiente el 31 de marzo y vence el 30 de abril (fecha exclusiva).
+- La migración 0012 conserva planes y membresías anteriores como de un mes;
+  no deduce duración a partir del nombre ni cambia compras históricas.
+
+## V16: horarios y asistentes externos
+
+El catálogo permite intervalos parcialmente superpuestos, con prohibición de
+duplicados exactos; no se permite crear/editar clases que se superpongan el
+mismo día. Dos intervalos contiguos son compatibles. La regla de registro
+externo hasta 20 minutos después del inicio y la prohibición tras finalizar
+la clase se mantienen. Las validaciones devuelven el motivo legible para
+el cliente; no se autoriza el registro fuera de esa ventana.
